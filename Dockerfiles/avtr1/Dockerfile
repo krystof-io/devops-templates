@@ -167,11 +167,18 @@ COPY --chown=1000:1000 live/kio_required_env.py live/kio_avatar_settings.py live
 # Text supplied from outside (the Hermes HUD): cleaning it for speech, and the
 # per-session crop/size of the picture. Both are tested at build.
 COPY --chown=1000:1000 live/kio_speech_text.py live/kio_video_shape.py live/test_speech_text.py live/test_video_shape.py /opt/avtr-1/src/
+COPY --chown=1000:1000 live/kio_speech_tags.py live/kio_fillers.py live/test_speech_tags.py live/test_fillers.py /opt/avtr-1/src/
+# Numbers the pod reports about itself (GET /stats), with the time this image was built.
+COPY --chown=1000:1000 live/kio_stats.py live/test_stats.py /opt/avtr-1/src/
 COPY --chown=1000:1000 live/apply_patches.py /opt/avtr-1/kio-apply-patches.py
 RUN .pixi/envs/streamer/bin/python -I kio-apply-patches.py /opt/avtr-1 \
     && .pixi/envs/streamer/bin/python -c "import avaturn_live_streamer.local_stream_cli, aioice.ice; print('streamer imports ok')" \
     && .pixi/envs/streamer/bin/python src/test_speech_text.py \
     && .pixi/envs/streamer/bin/python src/test_video_shape.py \
+    && .pixi/envs/streamer/bin/python src/test_speech_tags.py \
+    && .pixi/envs/streamer/bin/python src/test_fillers.py \
+    && .pixi/envs/streamer/bin/python src/test_stats.py \
+    && date -u +%Y-%m-%dT%H:%M:%SZ > /opt/avtr-1/kio-build.txt \
     && .pixi/envs/renderer/bin/python -c "import kio_motion_tuning, avtr1_renderer.pipeline; print('renderer imports ok')"
 
 # NO RUNTIME DEFAULTS. The image sets none of its runtime settings: storage

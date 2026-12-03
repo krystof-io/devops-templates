@@ -29,6 +29,8 @@ from __future__ import annotations
 import av
 import numpy as np
 
+import kio_stats  # counts the frames sent, for GET /stats
+
 SHAPES = {"wide": None, "square": 1.0, "portrait": 0.75}  # width / height; None = the picture's own
 
 FACE_MARGIN = 1.15
@@ -78,6 +80,7 @@ def set_session(*, shape: str | None, zoom: float | str | None, height: int | No
 
 def build(arr: np.ndarray) -> av.VideoFrame:
     """I420 picture (rows = height * 3 / 2, as the renderer sends it) -> the frame to encode."""
+    kio_stats.frame()
     p = _session
     if p is None:
         return av.VideoFrame.from_ndarray(arr, format="yuv420p")

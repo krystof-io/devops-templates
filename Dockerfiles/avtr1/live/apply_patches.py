@@ -13,7 +13,8 @@ What it changes, and why:
                                         /avatar-settings and /vendor routes, advertise the
                                         LoadBalancer address in the SDP answer, session
                                         takeover, per-session video shape, idle timeout
-  2.1 localrtc/worklet.py               crop/scale the picture per session (kio_video_shape.py)
+  2.1 localrtc/worklet.py               crop/scale the picture per session (kio_video_shape.py),
+                                        and count the frames sent (kio_stats.py)
   2.2 avtr1_renderer/api/app.py         /avatar-geometry: where each avatar's face is
   3. local_stream_ui.html               load Preact/htm from this server instead
                                         of the esm.sh CDN, add the Local engine
@@ -355,15 +356,22 @@ CLI_ROUTES = '''    app = FastAPI()
         """What the agent behind the avatar is doing, so she can show it (see kio_avatar_mode.py).
 
         Body {"mode": "<name>"}; the names are the Hermes HUD's display states. The
-        renderer blends the avatar's pose for that mode in over a moment.
+        renderer blends the avatar's pose for that mode in over a moment. Two
+        optional fields are for fillers (kio_fillers.py): "voice": true when replies
+        are being spoken on the client's device, and "detail", the tool's name.
+        Each POST replaces both; left out, they are false and "".
         """
         import kio_avatar_mode
 
+        detail = body.get("detail")
         try:
-            mode = kio_avatar_mode.set_mode(str(body.get("mode", "")))
+            mode = kio_avatar_mode.set_mode(
+                str(body.get("mode", "")), voice=body.get("voice") is True, detail=detail if isinstance(detail, str) else ""
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"mode": mode, "has_pose": mode in kio_avatar_mode.POSE_MODES}
+        return {"mode": mode, "has_pose": mode in kio_avatar_mode.POSE_MODES, "voice": kio_avatar_mode.voice(),
+                "detail": kio_avatar_mode.detail()}
 
     @app.get("/mode")
     async def kio_mode_get() -> dict[str, object]:
@@ -372,6 +380,8 @@ CLI_ROUTES = '''    app = FastAPI()
 
         return {
             "mode": kio_avatar_mode.get_mode(0.0),
+            "voice": kio_avatar_mode.voice(),
+            "detail": kio_avatar_mode.detail(),
             "modes": list(kio_avatar_mode.MODES),
             "pose_modes": list(kio_avatar_mode.POSE_MODES),
             "pose_controls": [c[0] for c in kio_avatar_mode.POSE_CONTROLS],
@@ -383,6 +393,19 @@ CLI_ROUTES = '''    app = FastAPI()
         from avaturn_live_streamer.conversation_engines.local_engine import session_info
 
         return session_info()
+
+    @app.get("/stats")
+    async def kio_stats_route() -> dict[str, object]:
+        """Numbers about this pod: the session, the picture's frame rate, the voice and the tagger.
+
+        For the Hermes HUD's Vitals (as /avatar/stats on its host); see kio_stats.py for what
+        each figure means. Read-only, cheap, and safe to poll every few seconds.
+        """
+        import kio_avatar_mode
+        import kio_stats
+        from avaturn_live_streamer.conversation_engines.local_engine import ENGINE_MODE
+
+        return kio_stats.snapshot(mode=kio_avatar_mode.get_mode(0.0), engine=ENGINE_MODE)
 
     @app.get("/portrait/{avatar_id}")
     async def kio_portrait(avatar_id: str) -> _KioResponse:
@@ -404,8 +427,10 @@ CLI_ROUTES = '''    app = FastAPI()
         The protocol follows the Hermes agent's own /api/audio/speak-stream, so a
         client can use either. Client sends {"text": "..."} pieces (raw markdown
         is fine: it is cleaned for speech here), then {"done": true}; or
-        {"stop": true} to cut the speech off. Server sends
-        {"type": "spoken", "text": ...} per sentence, {"type": "start"} when the
+        {"stop": true} to cut the speech off. An optional first frame
+        {"context": "..."} gives the message this reply answers; it is never
+        spoken, only shown to the emotion tagger (kio_speech_tags.py). Server sends
+        {"type": "spoken", "text": ..., "mood": ...} per sentence, {"type": "start"} when the
         first of it is heard, {"type": "end"} when all of it has been played, and
         {"type": "fallback"} at once if there is no avatar session to speak
         through, so the client can use its other voice. Sound and picture go over
@@ -445,6 +470,8 @@ CLI_ROUTES = '''    app = FastAPI()
                 elif msg.get("done"):
                     finished = True
                     stream.finish()
+                elif isinstance(msg.get("context"), str):
+                    stream.context = msg["context"][:4000]
                 elif isinstance(msg.get("text"), str) and not finished:
                     stream.feed(msg["text"][:8000])
         except _KioWsDisconnect:
@@ -454,6 +481,64 @@ CLI_ROUTES = '''    app = FastAPI()
             engine.stop_stream(stream)
         finally:
             pump.cancel()
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001 - already closed
+                pass
+
+    @app.websocket("/control")
+    async def kio_control(ws: _KioWebSocket) -> None:
+        """The session's control channel: what needs speed or an answer, in both directions.
+
+        One per live session (the Hermes HUD opens it as it goes live). Server sends
+        {"type": "hello", "ears": bool, "listening": bool} at once, then
+        {"type": "listening", "on": bool} whenever that changes,
+        {"type": "hearing", "on": bool} as speech starts and stops,
+        {"type": "heard", "text": ...} with what was said, {"type": "unheard"} when it
+        came to nothing, {"type": "interrupted"} when speech over her voice stopped
+        her, and {"type": "end"} when the session is over; or {"type": "fallback"} at
+        once if there is no session. Client sends {"listen": true|false}: whether the
+        pod should hear and transcribe (hands-free). A pod without ears (KIO_EARS=0)
+        says so in hello and never listens. Listening stops when this socket closes.
+        """
+        from avaturn_live_streamer.conversation_engines.local_engine import active_engine
+
+        await ws.accept()
+        engine = active_engine()
+        if engine is None:
+            await ws.send_json({"type": "fallback", "reason": "no avatar session is active"})
+            await ws.close()
+            return
+        events = engine.control_open()
+        await ws.send_json({"type": "hello", "ears": engine.has_ears, "listening": engine.listening})
+
+        async def _events() -> None:
+            while True:
+                event = await events.get()
+                await ws.send_json(event)
+                if event.get("type") == "end":
+                    return
+
+        pump = asyncio.create_task(_events())
+        try:
+            while not pump.done():
+                recv = asyncio.create_task(ws.receive_json())
+                done, _pending = await asyncio.wait({recv, pump}, return_when=asyncio.FIRST_COMPLETED)
+                if recv not in done:
+                    recv.cancel()
+                    break
+                msg = recv.result()
+                if isinstance(msg, dict) and isinstance(msg.get("listen"), bool):
+                    engine.set_listening(msg["listen"])
+        except _KioWsDisconnect:
+            pass
+        except Exception as exc:  # noqa: BLE001 - a malformed message ends this socket, not the session
+            _LOGGER.warning("control closed on an error", error=str(exc))
+        finally:
+            pump.cancel()
+            engine.control_close(events)
+            if active_engine() is engine:
+                engine.set_listening(False)  # whoever asked the pod to listen has gone
             try:
                 await ws.close()
             except Exception:  # noqa: BLE001 - already closed
@@ -491,7 +576,7 @@ patch("src/avaturn_live_streamer/local_stream_cli.py", [
         "        if not chosen_background:\n"
         "            raise HTTPException(status_code=400, detail=\"background_id is required\")\n"
         "        await _kio_set_video_shape(chosen_avatar, body)\n"
-        "        __import__(\"kio_avatar_mode\").set_mode(\"idle\")  # a new session starts with no pose\n",
+        "        __import__(\"kio_avatar_mode\").set_mode(\"idle\", voice=False, detail=\"\")  # a new session starts with no pose\n",
         1,
     ),
     # One session at a time, but the newest request wins: starting a session on
@@ -567,9 +652,11 @@ patch("src/avaturn_live_streamer/local_stream_cli.py", [
 patch("src/avaturn_live_streamer/localrtc/worklet.py", [
     (
         '    return av.VideoFrame.from_ndarray(arr, format="yuv420p")\n',
-        "    if pixel_format.has_alpha:\n"
-        '        return av.VideoFrame.from_ndarray(arr, format="yuv420p")\n'
         "    import kio_video_shape\n"
+        "\n"
+        "    if pixel_format.has_alpha:\n"
+        "        kio_video_shape.kio_stats.frame()  # counted for GET /stats like every other frame\n"
+        '        return av.VideoFrame.from_ndarray(arr, format="yuv420p")\n'
         "\n"
         "    return kio_video_shape.build(arr)\n",
         1,
@@ -1035,7 +1122,8 @@ SAY_BAR = '''  <div id="kio-say">
           if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { statusEl.textContent = "copied"; }, function () { statusEl.textContent = "select the text and copy it"; });
           else statusEl.textContent = "select the text and copy it";
         });
-        // Hold a mode, to see its pose while tuning it.
+        // Hold a mode, to see its pose while tuning it. It is sent with "voice: true" (this page
+        // always speaks), so holding thinking or tool also brings her fillers, if switched on.
         (function () {
           var sel = document.getElementById("kio-mode");
           fetch("/mode").then(function (r) { return r.json(); }).then(function (m) {
@@ -1046,7 +1134,7 @@ SAY_BAR = '''  <div id="kio-say">
             sel.value = m.mode || "idle";
           }).catch(function () {});
           sel.addEventListener("change", function () {
-            fetch("/mode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: sel.value }) })
+            fetch("/mode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: sel.value, voice: true }) })
               .then(function (r) { statusEl.textContent = r.ok ? "pose: " + sel.value : "could not set the pose"; });
           });
         })();
@@ -1102,9 +1190,14 @@ SAY_BAR = '''  <div id="kio-say">
             line.appendChild(who);
             line.appendChild(document.createTextNode(e.text));
             var bits = [];
+            if (e.filler) bits.push("filler");
+            // The mood each sentence was spoken in (emotion tags); "-" = it went out untagged.
+            if (e.moods) bits.push("moods: " + e.moods.map(function (m) { return m || "-"; }).join(" · "));
+            if (e.tag_s != null) bits.push("tagger " + e.tag_s + "s" + (e.tag_calls > 1 ? " x" + e.tag_calls : "") + (e.tag_failed ? ", " + e.tag_failed + " failed" : ""));
             if (e.stt_s != null) bits.push("stt " + e.stt_s + "s");
             if (e.llm_first_sentence_s != null) bits.push("llm " + e.llm_first_sentence_s + "s");
             if (e.heard_to_first_audio_s != null) bits.push("to first audio " + e.heard_to_first_audio_s + "s");
+            if (e.text_to_first_audio_s != null) bits.push("text to first audio " + e.text_to_first_audio_s + "s");
             if (bits.length) {
               var t = document.createElement("span");
               t.textContent = "  (" + bits.join(", ") + ")";

@@ -7,6 +7,10 @@
 #
 # "Set" means present in the environment and non-empty, except for the few in
 # ALLOW_EMPTY where empty is a real choice (KIO_VIDEO_CODEC="" follows the browser).
+# Three groups are asked for only when they apply: the engine's own LLM
+# (KIO_ENGINE="conversation"), its ears - speech-to-text and turn-taking -
+# (KIO_ENGINE="conversation", or "text-in" with KIO_EARS="1"), and the emotion
+# tagger's settings (KIO_TAGS="1").
 # check() is called once at start-up by the launcher and by the streamer.
 
 from __future__ import annotations
@@ -14,12 +18,16 @@ from __future__ import annotations
 import json
 import os
 
+import kio_speech_tags as _tags  # standard library only, like this module
+
 _STR, _INT, _FLOAT, _FLAG, _JSON = "text", "integer", "number", '"0" or "1"', "JSON object"
 
 # name -> (kind, what it is)
 REQUIRED: dict[str, tuple[str, str]] = {
     # what this deployment is
     "KIO_ENGINE": (_STR, '"conversation" (own speech-to-text and LLM) or "text-in" (another program supplies the words)'),
+    "KIO_EARS": (_FLAG, '"1" = this pod hears: it detects speech on the microphone and transcribes it. '
+                        'A "conversation" pod always does (must be "1"); for "text-in" it is the hands-free choice'),
     # process wiring
     "STREAMER_HOST": (_STR, "address the page/signalling server binds to"),
     "STREAMER_PORT": (_INT, "port the page/signalling server listens on"),
@@ -44,6 +52,19 @@ REQUIRED: dict[str, tuple[str, str]] = {
     "KIO_TTS_SAMPLE_RATE": (_INT, "sample rate of the raw audio the model streams (VoxCPM2 48000, Higgs/OmniVoice 24000)"),
     "KIO_TTS_EXTRA_JSON": (_JSON, 'extra fields for every TTS request, "{}" for none'),
     "KIO_TTS_STYLE_TEMPLATE": (_STR, "how a style direction is joined to the text, using {style} and {text}"),
+    # emotion tags (kio_speech_tags.py). The KIO_TAG_* ones are needed only when KIO_TAGS is "1".
+    "KIO_TAGS": (_FLAG, '"1" = this pod can tag sentences with a mood (each avatar still switches it on); "0" = never'),
+    "KIO_TAG_URL": (_STR, "OpenAI-style /v1/chat/completions endpoint of the tagger LLM"),
+    "KIO_TAG_MODEL": (_STR, "tagger model name"),
+    "KIO_TAG_API_KEY": (_STR, 'bearer token for the tagger; "" if it needs none'),
+    "KIO_TAG_EXTRA_JSON": (_JSON, 'extra fields for every tagger request, "{}" for none'),
+    "KIO_TAG_TIMEOUT_S": (_FLOAT, "seconds one tagger call may take before its sentences go untagged"),
+    "KIO_TAG_PROMPT": (_STR, "system prompt for the tagger; {moods} is replaced by the mood names of KIO_TAG_MAP_JSON, "
+                              'each with its "when" note in parentheses where it has one'),
+    "KIO_TAG_MAP_JSON": (_JSON, 'the moods and how each is rendered: mood name -> direction for the TTS model in use, as text or as '
+                                 '{"say": direction, "when": guidance for the tagger}. Its names are the only list of moods '
+                                 '("neutral" is always one); "{}" means tags have no effect'),
+    "KIO_TAG_JOIN": (_STR, 'text between an avatar\'s own style and the mood\'s direction ("" for Higgs tags, ", " for VoxCPM2)'),
     # speech-to-text
     "KIO_STT_URL": (_STR, "OpenAI-style /v1/audio/transcriptions endpoint"),
     "KIO_STT_MODEL": (_STR, "speech-to-text model name"),
@@ -68,13 +89,19 @@ REQUIRED: dict[str, tuple[str, str]] = {
 }
 
 ENGINES = ("conversation", "text-in")
-# Needed only when KIO_ENGINE is "conversation": the engine's own speech-to-text,
-# LLM and turn-taking. A "text-in" deployment leaves them out.
-CONVERSATION_ONLY = {n for n in REQUIRED if n.startswith(("KIO_STT_", "KIO_LLM_", "KIO_VAD_", "KIO_BARGE_IN"))} | {
-    "KIO_SYSTEM_PROMPT", "KIO_HISTORY_TURNS"}
+# Needed only when KIO_ENGINE is "conversation": the engine's own LLM.
+CONVERSATION_ONLY = {n for n in REQUIRED if n.startswith("KIO_LLM_")} | {"KIO_SYSTEM_PROMPT", "KIO_HISTORY_TURNS"}
+# Needed when the pod hears: a "conversation" pod, or a "text-in" pod with
+# KIO_EARS="1" (hands-free: it transcribes what is said and hands the words to
+# the client, which has the brain). Speech-to-text and turn-taking.
+EARS_ONLY = {n for n in REQUIRED if n.startswith(("KIO_STT_", "KIO_VAD_", "KIO_BARGE_IN"))}
+
+# Needed only when KIO_TAGS is "1". Deliberately not named KIO_LLM_*: a "text-in"
+# deployment has no LLM of its own but may still tag.
+TAGS_ONLY = {n for n in REQUIRED if n.startswith("KIO_TAG_")}
 
 # Settings where an empty value is a deliberate choice. Everything else must be non-empty.
-ALLOW_EMPTY = {"KIO_VIDEO_CODEC", "KIO_LLM_API_KEY", "KIO_WEBRTC_PUBLIC_IP"}
+ALLOW_EMPTY = {"KIO_VIDEO_CODEC", "KIO_LLM_API_KEY", "KIO_WEBRTC_PUBLIC_IP", "KIO_TAG_API_KEY", "KIO_TAG_JOIN"}
 
 # Read if present; each has a behaviour, not a value, when absent.
 OPTIONAL: dict[str, str] = {
@@ -123,8 +150,14 @@ def problems() -> list[str]:
     engine = os.environ.get("KIO_ENGINE")
     if engine is not None and engine not in ENGINES:
         out.append(f"  KIO_ENGINE: {engine!r} is not one of {', '.join(ENGINES)}")
+    if engine == "conversation" and os.environ.get("KIO_EARS") == "0":
+        out.append('  KIO_EARS: "0" with KIO_ENGINE="conversation"; that engine always hears, so say "1"')
     for name, (kind, what) in REQUIRED.items():
         if engine == "text-in" and name in CONVERSATION_ONLY:
+            continue
+        if engine == "text-in" and name in EARS_ONLY and os.environ.get("KIO_EARS") != "1":
+            continue
+        if name in TAGS_ONLY and os.environ.get("KIO_TAGS") != "1":
             continue
         raw = os.environ.get(name)
         if raw is None:
@@ -144,6 +177,9 @@ def problems() -> list[str]:
                 raise ValueError
         except ValueError:
             out.append(f"  {name}: {raw!r} is not a valid {kind}  ({what})")
+            continue
+        if name == "KIO_TAG_MAP_JSON":
+            out.extend(f"  {name}: {bad}" for bad in _tags.map_problems(json.loads(raw)))
     return out
 
 
@@ -153,6 +189,6 @@ def check(who: str) -> None:
     if bad:
         raise MissingSettings(
             f"{who}: refusing to start. This image has no built-in defaults; every setting must be "
-            f"passed in by Kubernetes (manual/avtr1/deployment.yaml).\n"
+            f"passed in by Kubernetes (manual/avtr1: the deployment file, and voice.yaml for the shared voice settings).\n"
             f"{len(bad)} problem(s):\n" + "\n".join(bad)
         )

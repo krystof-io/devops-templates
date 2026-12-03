@@ -98,6 +98,26 @@ _FIELDS += [
      "Style direction added to each sentence. VoxCPM2: free text, e.g. 'warm, amused'. Higgs: inline tags, e.g. <|emotion:amusement|>. Empty = the server's default."),
     ("system_prompt", "Persona prompt", "Conversation", _LONG, "", None, None, None,
      "System prompt for the LLM. Empty = the pod's default prompt."),
+    # --- emotion tags: a mood per sentence, chosen by a separate LLM call (kio_speech_tags.py) ----
+    ("tags.on", "Emotion tags", "Emotion tags", _BOOL, False, None, None, None,
+     "A small LLM call picks a mood for each sentence and the voice is directed accordingly. "
+     "Needs KIO_TAGS=1 and a mood table for the TTS model in the Deployment; without those this does nothing."),
+    ("tags.wait_ms", "Hold the start for tagging (ms)", "Emotion tags", _NUM, 3000, 0, 8000, 100,
+     "She holds the start of a reply until all of it has arrived and is tagged, at most this long; "
+     "after that she starts and later sentences are tagged in batches. 0 = never hold the start."),
+    # --- fillers: a short line while the agent works and she is silent (kio_fillers.py) -------
+    ("filler.on", "Fillers", "Fillers", _BOOL, False, None, None, None,
+     "She says a short line from the lists below when the agent has been thinking or running a tool for a while. "
+     "Only when the client says replies are being spoken."),
+    ("filler.after_s", "First filler after (s)", "Fillers", _NUM, 5.0, 1.0, 30.0, 0.5,
+     "How long the agent must have been working, and she silent, before a filler."),
+    ("filler.every_s", "Then at most every (s)", "Fillers", _NUM, 20.0, 3.0, 120.0, 1.0,
+     "The shortest time between two fillers."),
+    ("filler.thinking", "Lines while thinking", "Fillers", _LONG, "", None, None, None,
+     "One line per row. Empty = no fillers while thinking."),
+    ("filler.tool", "Lines while on a tool", "Fillers", _LONG, "", None, None, None,
+     "One line per row. {tool} is replaced by the tool's name (a line with it is skipped when the name is not known). "
+     "Empty = no fillers while a tool runs."),
 ]
 
 SCHEMA: list[dict] = [
@@ -115,7 +135,7 @@ def set_default(key: str, value: object) -> None:
     DEFAULTS[key] = value
 
 
-_TEXT_LIMITS = {"tts_voice": 60, "tts_style": 200, "system_prompt": 4000}
+_TEXT_LIMITS = {"tts_voice": 60, "tts_style": 200, "system_prompt": 4000, "filler.thinking": 1500, "filler.tool": 1500}
 _LEGACY = {"eye_gain": "gain.eyelids"}  # name used before the tuning panel existed
 
 

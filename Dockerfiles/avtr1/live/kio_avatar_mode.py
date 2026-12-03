@@ -10,6 +10,12 @@
 #                  {"mode": "<name>"} to /mode (as /avatar/mode on its own host)
 #                  whenever the state changes while the avatar is live. The test
 #                  page's own conversation engine sets it too.
+#   Optional       Two more fields may come with the mode, for fillers
+#                  (kio_fillers.py). "voice": true says replies are being spoken
+#                  on the client's device right now; without it she says no
+#                  fillers. "detail" is a few words about the mode, today the
+#                  name of the tool being run. Both are replaced by every POST:
+#                  a POST without them means false and "".
 #   The names      MODES below. They are exactly the Hermes HUD's display states
 #                  (hermes-hud src/data/types.ts, DISPLAY_STATES), so the HUD sends
 #                  its state unchanged. Any other name is refused.
@@ -25,7 +31,9 @@
 #                  when a session starts and when it ends.
 #
 # The streamer writes the mode to a small file in shared memory and the renderer
-# (a separate process in the same pod) reads it for every 200 ms chunk.
+# (a separate process in the same pod) reads it for every 200 ms chunk. "voice"
+# and "detail" matter only to the engine, which lives in the streamer, so they
+# are kept in that process's memory and not in the file.
 
 from __future__ import annotations
 
@@ -65,10 +73,22 @@ _FILE = os.environ.get("KIO_AVATAR_MODE_FILE") or os.path.join(_DIR, "kio_avatar
 _cache = {"mtime": None, "checked": 0.0, "mode": "idle"}
 
 
-def set_mode(mode: str) -> str:
-    """Record the mode. Raises ValueError for a name that is not in MODES."""
+_client = {"voice": False, "detail": ""}
+_DETAIL_CHARS = 80
+
+
+def set_mode(mode: str, *, voice: bool | None = None, detail: str | None = None) -> str:
+    """Record the mode. Raises ValueError for a name that is not in MODES.
+
+    `voice` and `detail` are what the client sent with it; None leaves them as
+    they are (the engine's own mode changes do not know either).
+    """
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}; one of: {', '.join(MODES)}")
+    if voice is not None:
+        _client["voice"] = bool(voice)
+    if detail is not None:
+        _client["detail"] = " ".join(str(detail).split())[:_DETAIL_CHARS]
     tmp = f"{_FILE}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(mode)
@@ -96,3 +116,13 @@ def get_mode(max_age: float = 0.1) -> str:
             mode = "idle"
         _cache["mtime"], _cache["mode"] = mtime, mode if mode in MODES else "idle"
     return _cache["mode"]
+
+
+def voice() -> bool:
+    """Whether the client last said replies are being spoken on its device (streamer process only)."""
+    return bool(_client["voice"])
+
+
+def detail() -> str:
+    """What the client last sent as the mode's detail, e.g. a tool's name (streamer process only)."""
+    return str(_client["detail"])
