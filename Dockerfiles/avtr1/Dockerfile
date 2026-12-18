@@ -170,6 +170,8 @@ COPY --chown=1000:1000 live/kio_speech_text.py live/kio_video_shape.py live/test
 COPY --chown=1000:1000 live/kio_speech_tags.py live/kio_fillers.py live/test_speech_tags.py live/test_fillers.py /opt/avtr-1/src/
 # Numbers the pod reports about itself (GET /stats), with the time this image was built.
 COPY --chown=1000:1000 live/kio_stats.py live/test_stats.py /opt/avtr-1/src/
+# The poses (renderer side). Its test needs torch and roma, so it runs in the renderer environment.
+COPY --chown=1000:1000 live/test_pose.py /opt/avtr-1/src/
 COPY --chown=1000:1000 live/apply_patches.py /opt/avtr-1/kio-apply-patches.py
 RUN .pixi/envs/streamer/bin/python -I kio-apply-patches.py /opt/avtr-1 \
     && .pixi/envs/streamer/bin/python -c "import avaturn_live_streamer.local_stream_cli, aioice.ice; print('streamer imports ok')" \
@@ -179,7 +181,8 @@ RUN .pixi/envs/streamer/bin/python -I kio-apply-patches.py /opt/avtr-1 \
     && .pixi/envs/streamer/bin/python src/test_fillers.py \
     && .pixi/envs/streamer/bin/python src/test_stats.py \
     && date -u +%Y-%m-%dT%H:%M:%SZ > /opt/avtr-1/kio-build.txt \
-    && .pixi/envs/renderer/bin/python -c "import kio_motion_tuning, avtr1_renderer.pipeline; print('renderer imports ok')"
+    && .pixi/envs/renderer/bin/python -c "import kio_motion_tuning, avtr1_renderer.pipeline; print('renderer imports ok')" \
+    && .pixi/envs/renderer/bin/python src/test_pose.py
 
 # NO RUNTIME DEFAULTS. The image sets none of its runtime settings: storage
 # paths, ports, Hugging Face offline posture, pixi's frozen mode, and every

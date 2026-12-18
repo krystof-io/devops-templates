@@ -70,11 +70,15 @@ _FIELDS += [
      "Extra multiplier on the two eyelid values, on top of the eyes gain. Raise it if she never fully blinks."),
     ("gain.mouth", "Mouth", "Gains", _NUM, 1.0, 0.0, 3.0, 0.05,
      "Scales mouth movement away from the portrait's own expression."),
+    # --- picture: how big she is in what is sent (kio_video_shape.py, streamer side) ----
+    ("frame.zoom", "Size in the frame", "Picture", _NUM, 1.0, 0.5, 3.0, 0.05,
+     "How big she is in the picture. Above 1: closer (a tighter crop on her face). Below 1: further back "
+     "(she is drawn smaller against the background, shoulders kept on the bottom edge). 1 = as her portrait is framed. Applies live."),
     # --- poses: what she does while the agent thinks, runs a tool, listens or waits ----
     # (the modes and controls are defined once, in kio_avatar_mode.py)
-    ("pose.strength", "Pose strength", "Poses", _NUM, 1.0, 0.0, 2.0, 0.05,
+    ("pose.strength", "All poses: strength", "Poses", _NUM, 1.0, 0.0, 2.0, 0.05,
      "Scales every pose at once. 0 turns poses off for this avatar."),
-    ("pose.blend_ms", "Pose blend time (ms)", "Poses", _NUM, 400, 80, 2000, 20,
+    ("pose.blend_ms", "All poses: blend time (ms)", "Poses", _NUM, 400, 80, 2000, 20,
      "How long she takes to move into a pose and back out of it."),
     *[
         (f"pose.{_m}.{_c}", f"{_m.capitalize()}: {_label}", "Poses", _NUM,

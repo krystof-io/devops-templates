@@ -26,6 +26,8 @@ What it changes, and why:
   4b. avtr1_renderer/pipeline.py and    per-avatar tuning (motion settings,
       avtr1_motion_generator.py         per-region guidance, gains) via
                                         src/kio_motion_tuning.py
+  4c. avtr1_renderer/components/        an avatar set smaller than 1 ("Size in the frame") is
+      putback.py                        scaled down before it is laid over the background
   5. aioice/ice.py (streamer env)       bind WebRTC UDP sockets in a fixed port
                                         range, and wait for the browser's first
                                         packet instead of failing when none of
@@ -240,21 +242,24 @@ async def _kio_set_video_shape(avatar_id: str, body) -> None:
     import kio_video_shape
     from avaturn_live_streamer.constant import VIDEO_RESOLUTION
 
+    # Asked for every session: the avatar's own "Size in the frame" may crop the
+    # picture even when the client asked for nothing, and the crop is centred on the face.
     face = None
-    if body.shape or body.zoom or body.height:
-        try:
-            import httpx
+    try:
+        import httpx
 
-            async with httpx.AsyncClient(timeout=3.0) as http:
-                r = await http.get(f"{_renderer_base_url()}/avatar-geometry")
-                face = (r.json().get("avatars") or {}).get(avatar_id)
-        except Exception as exc:  # noqa: BLE001 - centre the crop instead
-            _LOGGER.warning("could not read avatar geometry; cropping around the centre", error=str(exc))
+        async with httpx.AsyncClient(timeout=3.0) as http:
+            r = await http.get(f"{_renderer_base_url()}/avatar-geometry")
+            face = (r.json().get("avatars") or {}).get(avatar_id)
+    except Exception as exc:  # noqa: BLE001 - centre the crop instead
+        _LOGGER.warning("could not read avatar geometry; cropping around the centre", error=str(exc))
     frame_h, frame_w = VIDEO_RESOLUTION
     plan = kio_video_shape.set_session(
-        shape=body.shape, zoom=body.zoom, height=body.height, face=face, frame_w=frame_w, frame_h=frame_h
+        shape=body.shape, zoom=body.zoom, height=body.height, face=face, frame_w=frame_w, frame_h=frame_h,
+        avatar=avatar_id, view_scale=body.view_scale, shift_x=body.shift_x, shift_y=body.shift_y,
     )
-    _LOGGER.info("video shape", shape=body.shape, zoom=body.zoom, height=body.height, face=face, plan=plan)
+    _LOGGER.info("video shape", shape=body.shape, zoom=body.zoom, height=body.height, face=face, plan=plan,
+                 avatar_zoom=kio_video_shape._avatar_zoom(avatar_id), view=dict(kio_video_shape._view))
 
 
 class _KioSayBody(BaseModel):
@@ -500,6 +505,8 @@ CLI_ROUTES = '''    app = FastAPI()
         once if there is no session. Client sends {"listen": true|false}: whether the
         pod should hear and transcribe (hands-free). A pod without ears (KIO_EARS=0)
         says so in hello and never listens. Listening stops when this socket closes.
+        Client may also send {"view": {"scale": .., "x": .., "y": ..}}: its own size and
+        position of the picture (kio_video_shape.adjust), followed on the next frame.
         """
         from avaturn_live_streamer.conversation_engines.local_engine import active_engine
 
@@ -530,6 +537,9 @@ CLI_ROUTES = '''    app = FastAPI()
                 msg = recv.result()
                 if isinstance(msg, dict) and isinstance(msg.get("listen"), bool):
                     engine.set_listening(msg["listen"])
+                if isinstance(msg, dict) and isinstance(msg.get("view"), dict):
+                    _v = msg["view"]
+                    __import__("kio_video_shape").adjust(_v.get("scale"), _v.get("x"), _v.get("y"))
         except _KioWsDisconnect:
             pass
         except Exception as exc:  # noqa: BLE001 - a malformed message ends this socket, not the session
@@ -565,7 +575,10 @@ patch("src/avaturn_live_streamer/local_stream_cli.py", [
         "    avatar_id: str\n    background_id: str\n"
         "    shape: Literal[\"wide\", \"square\", \"portrait\"] | None = None\n"
         "    zoom: float | Literal[\"face\"] | None = None\n"
-        "    height: int | None = None\n",
+        "    height: int | None = None\n"
+        "    view_scale: float | None = None\n"
+        "    shift_x: float | None = None\n"
+        "    shift_y: float | None = None\n",
         1,
     ),
     (
@@ -765,6 +778,10 @@ MOBILE_CSS = '''
     .kio-field textarea { min-height: 64px; }
     .kio-reset { width: 28px; height: 26px; padding: 0; border-radius: 5px; border: 1px solid #555; background: transparent; color: #aaa; cursor: pointer; visibility: hidden; }
     .kio-field.changed .kio-reset { visibility: visible; }
+    #kio-tune-pose-note { display: none; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 10px; border: 1px solid #68e; border-radius: 6px; background: rgba(70,100,200,0.15); font-size: 12px; }
+    #kio-tune-pose-note.open { display: flex; }
+    #kio-tune-pose-note span { flex: 1 1 auto; }
+    #kio-tune-pose-note .kio-btn { flex: 0 0 auto; white-space: nowrap; }
     #kio-tune-json { display: none; margin: 4px 0 6px; }
     #kio-tune-json.open { display: block; }
     #kio-tune-json pre { margin: 0 0 6px; padding: 8px; max-height: 14em; overflow: auto; background: #0c0d10; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: all; }
@@ -841,7 +858,7 @@ SAY_BAR = '''  <div id="kio-say">
       <div class="kio-tune-head">
         <b>Tuning: <span id="kio-tune-avatar">…</span></b>
         <span class="kio-grow" id="kio-tune-status"></span>
-        <label class="kio-check" title="Hold her in a mode's pose while you tune it. The Hermes HUD sets this by itself from what the agent is doing.">Pose
+        <label class="kio-check" title="Hold her in a mode's pose while you tune it; the panel then shows only that pose's settings. Modes marked (no pose) leave her as she is and show every setting. The Hermes HUD sets the mode by itself from what the agent is doing.">Pose
           <select id="kio-mode" style="width:auto;padding:4px 6px;font-size:12px"></select></label>
         <button class="kio-btn" id="kio-tune-show" type="button">Saved values</button>
         <button class="kio-btn" id="kio-tune-resetall" type="button">Reset all</button>
@@ -850,6 +867,10 @@ SAY_BAR = '''  <div id="kio-say">
         <pre id="kio-tune-pre"></pre>
         <button class="kio-btn" id="kio-tune-copy" type="button">Copy</button>
         <a class="kio-btn" href="/avatar-settings" target="_blank" rel="noopener" style="text-decoration:none">All avatars + schema (JSON)</a>
+      </div>
+      <div id="kio-tune-pose-note">
+        <span id="kio-tune-pose-text"></span>
+        <button class="kio-btn" id="kio-tune-pose-all" type="button"></button>
       </div>
       <div id="kio-tune-groups"></div>
     </div>
@@ -982,6 +1003,37 @@ SAY_BAR = '''  <div id="kio-say">
         var avatarEl = document.getElementById("kio-tune-avatar"), pre = document.getElementById("kio-tune-pre");
         var jsonBox = document.getElementById("kio-tune-json");
         var schema = null, defaults = {}, values = {}, avatar = "", controls = {}, saveTimer = null, saving = 0, voices = null;
+        // The mode held in the Pose selector. While it is one that has a pose, the panel shows only
+        // what shapes that pose (unless "Show every setting" was pressed for this hold).
+        var poseModes = [], heldMode = "idle", showEverything = false;
+        var poseNote = document.getElementById("kio-tune-pose-note"), poseText = document.getElementById("kio-tune-pose-text");
+        var poseAll = document.getElementById("kio-tune-pose-all"), resetAll = document.getElementById("kio-tune-resetall");
+        function posing() { return poseModes.indexOf(heldMode) >= 0; }
+        // A setting of the held pose: its own controls (pose.<mode>.*), or one that applies to every pose.
+        function ofHeldPose(key) { return key === "pose.strength" || key === "pose.blend_ms" || key.indexOf("pose." + heldMode + ".") === 0; }
+        function shown(key) { return !posing() || showEverything || ofHeldPose(key); }
+        function applyPoseFilter() {
+          var on = posing();
+          poseNote.classList.toggle("open", on);
+          if (on) {
+            poseText.textContent = showEverything
+              ? "Holding the \u201c" + heldMode + "\u201d pose. Every setting is shown; only the Poses group's \u201c" + heldMode.charAt(0).toUpperCase() + heldMode.slice(1) + ": \u2026\u201d and \u201cAll poses: \u2026\u201d rows belong to this pose."
+              : "Showing only the \u201c" + heldMode + "\u201d pose: its own settings, and the two that apply to every pose. Everything else is the same in every pose.";
+            poseAll.textContent = showEverything ? "Only this pose" : "Show every setting";
+          }
+          resetAll.textContent = on && !showEverything ? "Reset this pose" : "Reset all";
+          if (!schema) return;
+          groupsEl.querySelectorAll("details").forEach(function (d) {
+            var any = false;
+            schema.forEach(function (f) {
+              if (f.group !== d.dataset.group || !controls[f.key]) return;
+              var show = shown(f.key); controls[f.key].row.style.display = show ? "" : "none"; any = any || show;
+            });
+            d.style.display = any ? "" : "none";
+            if (on && !showEverything && any) d.open = true;
+          });
+        }
+        poseAll.addEventListener("click", function () { showEverything = !showEverything; applyPoseFilter(); });
 
         function currentAvatar() { var sel = document.getElementById("avatar"); return sel && sel.value ? sel.value : ""; }
         function differs(key) { return values[key] !== defaults[key]; }
@@ -1096,7 +1148,7 @@ SAY_BAR = '''  <div id="kio-say">
               var all = await (await fetch("/avatar-settings")).json();
               schema = all.schema; defaults = all.defaults;
               try { voices = await (await fetch("/voices")).json(); } catch (e) { voices = null; }
-              build();
+              build(); applyPoseFilter();
             }
             var one = await (await fetch("/avatar-settings/" + encodeURIComponent(avatar))).json();
             values = one.values; schema.forEach(setControl); refreshMarks();
@@ -1132,16 +1184,21 @@ SAY_BAR = '''  <div id="kio-say">
               o.textContent = name + ((m.pose_modes || []).indexOf(name) >= 0 ? "" : " (no pose)"); sel.appendChild(o);
             });
             sel.value = m.mode || "idle";
+            poseModes = m.pose_modes || []; heldMode = sel.value; applyPoseFilter();
           }).catch(function () {});
           sel.addEventListener("change", function () {
+            heldMode = sel.value; showEverything = false; applyPoseFilter();
             fetch("/mode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: sel.value, voice: true }) })
               .then(function (r) { statusEl.textContent = r.ok ? "pose: " + sel.value : "could not set the pose"; });
           });
         })();
         document.getElementById("kio-tune-resetall").addEventListener("click", function () {
           if (!schema || !avatar) return;
-          if (!window.confirm("Reset every setting for " + avatar + " to its default?")) return;
-          schema.forEach(function (f) { values[f.key] = defaults[f.key]; setControl(f); });
+          // While only one pose is shown, only that pose's own settings are reset: nothing out of sight changes.
+          var only = posing() && !showEverything;
+          if (!window.confirm(only ? "Reset the \u201c" + heldMode + "\u201d pose for " + avatar + " to its defaults? (The two \u201cAll poses\u201d settings are left as they are.)"
+                                   : "Reset every setting for " + avatar + " to its default?")) return;
+          schema.forEach(function (f) { if (!only || f.key.indexOf("pose." + heldMode + ".") === 0) { values[f.key] = defaults[f.key]; setControl(f); } });
           refreshMarks(); queueSave();
         });
         // The avatar picker belongs to the page's own code; just notice when its value changes.
@@ -1350,6 +1407,19 @@ for _name, _attr in (("w_self", "cfg_self_audio"), ("w_other", "cfg_other_audio"
         1,
     ))
 patch("src/avtr1_renderer/avtr1_motion_generator.py", _GEN_EDITS)
+
+# "Size in the frame" below 1: she and her matte are scaled down just before the
+# background goes behind them (kio_motion_tuning.frame_scale).
+patch("src/avtr1_renderer/components/putback.py", [
+    (
+        "    alpha = matte_chunk(blended, modnet=matting)  # (N, 1, H, W)\n",
+        "    alpha = matte_chunk(blended, modnet=matting)  # (N, 1, H, W)\n"
+        "    import kio_motion_tuning as _kio_tuning  # local addition\n"
+        "\n"
+        "    blended, alpha = _kio_tuning.frame_scale(blended, alpha, avatar)\n",
+        1,
+    ),
+])
 
 # --- 5. aioice (streamer env) -----------------------------------------------------
 AIOICE_HELPER = '''
