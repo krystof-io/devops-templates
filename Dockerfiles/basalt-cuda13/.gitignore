@@ -1,0 +1,2 @@
+# build.sh keeps its upstream checkout here between runs (see the comment there)
+.src/
