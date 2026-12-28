@@ -39,6 +39,16 @@ docker push docker-private.privpub.krystof.io/krystof-io/basalt-cuda13:0.11.0
 `PUSH=1 ./build.sh` does both. Every pin is an environment override (`CUDA_TAG=... ./build.sh`).
 No GPU is needed to build. The base images come from `nvcr.io` directly, as upstream's Dockerfile names them.
 
+**Re-runs are cached.** `build.sh` keeps its upstream checkout in `.src/<version>/` (gitignored) and reuses
+it, so a second run finishes in about a second (measured: 8m05s to seed, then 1.5s with 16 cached steps and
+no compile). A fresh clone per run would recompile everything: upstream's build context includes `.git`, and
+two clones of the same tag differ there. `rm -rf .src` forces a clean rebuild.
+
+**Do not push over a tag that is already in the registry.** A rebuild is the same source and recipe but not
+the same bytes, and even a fully cached run gets a new image id. The cluster pulls with `IfNotPresent`, so
+a re-pushed tag would leave nodes on whichever copy they pulled first. For a real rebuild use a new tag:
+`TAG=0.11.0-r2 PUSH=1 ./build.sh`, then update `manual/basalt/deployment.yaml`.
+
 ## Verify a build
 
 ```bash
@@ -53,11 +63,13 @@ Expected: user `1000:1000`, entrypoint `basalt serve --config /data/basalt_confi
 
 ## Status
 
-Built on pc-agent-2026 on 2026-12-27: 9m17s on 16 cores, 4.73 GB, image id `sha256:0b7d04b89fe7…`, checks
-above as expected. `basalt config check` accepts `manual/basalt/basalt_config.json`, and started without a
-GPU the server stops at its preflight with the right errors (no NVIDIA driver, pack file not found).
+`basalt-cuda13:0.11.0` is **in the registry** (pushed 2026-12-27), digest
+`sha256:0b7d04b89fe74dda75c82a2cd9010894395fc80e7802970110616c6c9d54a5f6`. It is the first build made on
+pc-agent-2026 that day (9m17s on 16 cores, 4.73 GB), and the one the checks above were run against.
+`basalt config check` accepts `manual/basalt/basalt_config.json`, and started without a GPU the server stops
+at its preflight with the right errors (no NVIDIA driver, pack file not found).
 
-**Not yet pushed, and not yet run on a GPU.** The first start on worker-4 is the real test.
+**Not yet run on a GPU.** The first start on worker-4 is the real test.
 
 ## Bumping the version
 
