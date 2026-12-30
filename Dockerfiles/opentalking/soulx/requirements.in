@@ -1,0 +1,43 @@
+# SoulX-FlashHead and SoulX-FlashTalk at the versions their READMEs name.
+# flash_attn is not installed: FlashHead uses SageAttention (built in the
+# Dockerfile) and FlashTalk falls back to PyTorch's own attention.
+torch==2.7.1+cu128
+torchvision==0.22.1+cu128
+torchaudio==2.7.1+cu128
+xformers==0.0.31
+transformers==4.57.3
+# Later ones need a newer PyTorch or have moved things these projects import.
+diffusers==0.36.0
+accelerate==1.12.0
+tokenizers
+xfuser==0.4.5
+optimum-quanto==0.2.6
+numpy<2
+mediapipe==0.10.21
+decord
+easydict
+einops
+ftfy
+imageio
+imageio-ffmpeg
+librosa
+loguru
+pillow
+pyloudnorm
+PyYAML
+regex
+safetensors
+scikit-image
+sentencepiece
+tqdm
+websockets
+# For the parts of vLLM that FlashHead's fast mode uses. vLLM itself is installed in
+# the Dockerfile, without the rest of what it asks for.
+blake3
+cachetools
+cbor2
+msgspec
+pybase64
+pydantic
+pyzmq
+setproctitle

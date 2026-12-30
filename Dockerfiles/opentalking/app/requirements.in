@@ -1,0 +1,40 @@
+# OpenTalking's runtime for local QuickTalk, from its pyproject.toml (the base
+# dependencies plus the parts of `models` and `quicktalk-cuda` that are used).
+# Left out on purpose, each is imported only when its feature is switched on:
+#   mem0ai        memory; reports usage to PostHog
+#   lightrag-hku  knowledge bases; needs an embedding service
+#   rembg         background removal on upload
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+torchvision==0.24.1+cu128
+fastapi
+uvicorn[standard]
+pydantic>=2
+pydantic-settings>=2
+python-dotenv
+redis>=5
+numpy>=1.24,<2
+httpx
+# Imported at start even when their voices are off.
+edge-tts
+dashscope
+aiortc
+av>=14,<14.3
+python-multipart
+pillow
+websockets
+loguru
+PyYAML
+mediapipe==0.10.21
+kornia
+onnx2torch
+insightface==2.0
+transformers>=4.57,<5
+openai
+huggingface-hub<1.0
+librosa
+soundfile
+scipy
+tqdm
+imageio-ffmpeg
+onnxruntime-gpu>=1.24.0,<1.27

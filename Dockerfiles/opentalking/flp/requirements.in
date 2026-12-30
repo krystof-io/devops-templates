@@ -1,0 +1,38 @@
+# OmniRT's `server` and `fasterliveportrait` extras, from its pyproject.toml.
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+torchvision==0.24.1+cu128
+# TensorRT 10.16.1.11. The libraries come straight from NVIDIA's index: on PyPI that
+# package is only a stub that downloads this same file while installing. The third
+# part, `tensorrt-cu12`, is plain Python and is unpacked in the Dockerfile.
+tensorrt-cu12-bindings==10.16.1.11
+tensorrt-cu12-libs @ https://pypi.nvidia.com/tensorrt-cu12-libs/tensorrt_cu12_libs-10.16.1.11-py3-none-manylinux_2_28_x86_64.whl
+fastapi
+uvicorn[standard]
+pydantic>=2.5
+python-multipart
+sse-starlette
+grpcio
+protobuf>=6.31.1
+httpx
+imageio
+imageio-ffmpeg
+numpy<2
+PyYAML
+pillow
+websockets
+ffmpeg-python
+# Imported by the pipeline OmniRT uses; its web page is never started.
+gradio==5.50.0
+insightface==2.0
+# The version in OmniRT's own lock; older ones cannot share protobuf 6 with it.
+mediapipe==0.10.35
+munch
+omegaconf
+onnx
+onnxruntime-gpu>=1.18,<1.27
+scikit-image
+soundfile
+torchgeometry
+tqdm
+transformers>=4.51,<5

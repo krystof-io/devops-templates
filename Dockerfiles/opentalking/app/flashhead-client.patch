@@ -1,0 +1,12 @@
+diff --git a/opentalking/providers/synthesis/flashhead/ws_client.py b/opentalking/providers/synthesis/flashhead/ws_client.py
+index 4c289be..e410023 100644
+--- a/opentalking/providers/synthesis/flashhead/ws_client.py
++++ b/opentalking/providers/synthesis/flashhead/ws_client.py
+@@ -96,6 +96,7 @@ class FlashHeadWSClient:
+         ref_image: bytes | str | Path,
+         prompt: str = "A person is talking. Only the foreground characters are moving, the background remains static.",
+         seed: int = 9999,
++        **_other_engines: Any,  # the caller passes every engine's options to each client
+     ) -> dict[str, Any]:
+         if self._ws is None:
+             await self.connect()

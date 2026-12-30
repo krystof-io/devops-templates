@@ -1,0 +1,288 @@
+diff --git a/opentalking/pipeline/speak/live_idle.py b/opentalking/pipeline/speak/live_idle.py
+new file mode 100644
+index 0000000..ad1d705
+--- /dev/null
++++ b/opentalking/pipeline/speak/live_idle.py
+@@ -0,0 +1,109 @@
++"""FlashHead between replies: keep it generating, from silence, instead of holding a still.
++
++The engine continues from the last frame it made, whether that was speech or silence. So
++as long as every frame is shown, in order, idle and speech join without a jump.
++"""
++from __future__ import annotations
++
++import asyncio
++import logging
++import os
++import time
++from collections import deque
++from typing import Any
++
++import cv2
++import numpy as np
++
++log = logging.getLogger(__name__)
++
++# Make the next piece of idle motion when this many frames are left; 0 = still picture.
++AHEAD_FRAMES = int(os.environ["OPENTALKING_FLASHHEAD_IDLE_AHEAD_FRAMES"])
++BLEND_FRAMES = 8
++
++
++class LiveIdle:
++    def __init__(self, runner: Any) -> None:
++        self._runner = runner
++        self._frames: deque[np.ndarray] = deque()
++        self._task: asyncio.Task[None] | None = None
++        self._failed = False
++        self._held: np.ndarray | None = None  # what to fade from, after a break in the motion
++        self._blended = 0
++        # The current reply has begun to reach the engine: no more silence until it ends.
++        self.reply_rendering = False
++
++    @property
++    def active(self) -> bool:
++        r = self._runner
++        return AHEAD_FRAMES > 0 and r.model_type == "flashhead" and bool(r.webrtc) and not self._failed
++
++    @property
++    def blocked(self) -> bool:
++        r = self._runner
++        return r._closed or (r._speaking and (self.reply_rendering or not self.active))
++
++    def reply_still_playing(self) -> bool:
++        """Speech is queued well ahead of the picture. Idle frames wait behind it."""
++        queued = self._runner.webrtc.video._queue.qsize()
++        busy = self._task is not None and not self._task.done()
++        if not busy and not self.blocked and queued + len(self._frames) <= AHEAD_FRAMES:
++            self._task = asyncio.create_task(self._generate())
++        return queued > 1
++
++    def next_frame(self) -> np.ndarray | None:
++        if not self._frames:
++            return None
++        frame = self._frames.popleft()
++        # A reply is on its way: play what is left at double speed, so it need not wait.
++        if self._frames and self._runner._speaking and self.reply_rendering:
++            frame = self._frames.popleft()
++        if self._held is not None and self._held.shape != frame.shape:
++            self._held = None
++        if self._held is not None:
++            self._blended += 1
++            weight = self._blended / (BLEND_FRAMES + 1)
++            frame = cv2.addWeighted(frame, weight, self._held, 1.0 - weight, 0.0)
++            if self._blended == BLEND_FRAMES:
++                self._held = None
++        self._runner._last_frame = frame
++        return frame
++
++    async def finish(self) -> None:
++        """Wait until every idle frame made before the reply has been shown."""
++        r = self._runner
++        # The limit is for a viewer who has gone away and is no longer taking frames.
++        deadline = time.monotonic() + 2.0
++        while self.active and not r._interrupt.is_set() and time.monotonic() < deadline:
++            if not self._frames and r.webrtc.video._queue.empty():
++                return
++            await asyncio.sleep(0.005)
++
++    def before_interrupt(self) -> None:
++        """Fade from the frame on screen; ``_last_frame`` may be seconds ahead of it."""
++        if self.active and self._runner.webrtc.video._queue.qsize() > 1:
++            on_screen = self._runner.webrtc.video._queue._queue[0]
++            if on_screen is not None:
++                self._runner._last_frame = on_screen.data
++                self._hold()
++
++    def engine_restarted(self) -> None:
++        self._frames.clear()
++        self._hold()
++
++    def _hold(self) -> None:
++        self._held = self._runner._last_frame
++        self._blended = 0
++
++    async def close(self) -> None:
++        if self._task is not None:
++            await asyncio.gather(self._task, return_exceptions=True)
++
++    async def _generate(self) -> None:
++        r = self._runner
++        try:
++            silence = np.zeros(int(r.flashtalk.audio_chunk_samples), dtype=np.int16)
++            await r._generate_flashtalk_frames(silence, source="idle", deliver=self._frames.extend)
++        except Exception:
++            self._failed = True
++            log.exception("Idle motion stopped, holding a still picture: session=%s", r.session_id)
+diff --git a/opentalking/pipeline/speak/synthesis_runner.py b/opentalking/pipeline/speak/synthesis_runner.py
+index 03c1d79..cfdbccc 100644
+--- a/opentalking/pipeline/speak/synthesis_runner.py
++++ b/opentalking/pipeline/speak/synthesis_runner.py
+@@ -13,7 +13,7 @@ import os
+ import re
+ import time
+ from pathlib import Path
+-from typing import Any
++from typing import Any, Callable
+ 
+ import numpy as np
+ 
+@@ -217,6 +217,7 @@ def _build_idle_driver_pcm(
+     return pcm.astype(np.int16)
+ 
+ 
++from opentalking.pipeline.speak.live_idle import LiveIdle
+ from opentalking.pipeline.speak.idle_frames import (
+     blend_frames as _blend_frames,
+     build_idle_playback_indices as _build_idle_playback_indices,
+@@ -414,6 +415,7 @@ class FlashTalkRunner:
+         self._media_clock_started = False
+         self._av_ts_ms = 0.0
+         self._speech_media_active = False
++        self._live_idle = LiveIdle(self)
+         #: Background dynamic idle cache (closes main WS briefly); speak() must await this.
+         self._dynamic_idle_prepare_task: asyncio.Task[None] | None = None
+         self._recording_frame_index = 0
+@@ -1229,6 +1231,10 @@ class FlashTalkRunner:
+             return
+         from opentalking.core.types.frames import VideoFrameData
+         idle_frame: np.ndarray | None = None
++        if self._live_idle.active:
++            if self._live_idle.reply_still_playing():
++                return
++            idle_frame = self._live_idle.next_frame()
+         if self._quicktalk_idle_video is not None:
+             idle_frame = self._quicktalk_idle_video.next_frame()
+             if idle_frame is None:
+@@ -1505,6 +1511,9 @@ class FlashTalkRunner:
+         await self.flashtalk.close()
+         await self.flashtalk.connect()
+         await self._init_flashtalk_session(ref_image_path)
++        live_idle = getattr(self, "_live_idle", None)
++        if live_idle is not None:
++            live_idle.engine_restarted()
+ 
+     async def _init_flashtalk_session(self, ref_image_path: Path) -> None:
+         video_config = self._fasterliveportrait_video_config(ref_image_path) or self._wav2lip_video_config()
+@@ -2039,6 +2048,7 @@ class FlashTalkRunner:
+                 return
+             await self._await_dynamic_idle_prepare_done()
+             self._interrupt.clear()
++            self._live_idle.reply_rendering = False
+             self._speaking = True
+             if self.webrtc:
+                 # Stop idle loop first, then drain queues atomically.
+@@ -2544,6 +2554,7 @@ class FlashTalkRunner:
+ 
+                     if generated <= n_opener:
+                         # Opener chunk: start pacing immediately.
++                        await self._live_idle.finish()
+                         _start_pacing()
+                         if sub_tag:
+                             await _publish_subtitle_chunk(sub_tag)
+@@ -2568,6 +2579,7 @@ class FlashTalkRunner:
+                         generated,
+                         (generated * chunk_samples) / sample_rate,
+                     )
++                    await self._live_idle.finish()
+                     _start_pacing()
+                     for pc, bf, st in pending:
+                         if st:
+@@ -2581,6 +2593,7 @@ class FlashTalkRunner:
+                         len(pending),
+                         (len(pending) * chunk_samples) / sample_rate,
+                     )
++                    await self._live_idle.finish()
+                     _start_pacing()
+                     for pc, buffered_frames, st in pending:
+                         if st:
+@@ -2756,6 +2769,7 @@ class FlashTalkRunner:
+                 return
+             await self._await_dynamic_idle_prepare_done()
+             self._interrupt.clear()
++            self._live_idle.reply_rendering = False
+             self._speaking = True
+             if self.webrtc:
+                 self._speech_media_active = True
+@@ -2889,6 +2903,7 @@ class FlashTalkRunner:
+                     generated += 1
+ 
+                     if generated <= n_opener_chunks:
++                        await self._live_idle.finish()
+                         _start_pacing()
+                         if sub_tag:
+                             await _publish_subtitle_chunk(sub_tag)
+@@ -2910,6 +2925,7 @@ class FlashTalkRunner:
+                         generated,
+                         (generated * chunk_samples) / sample_rate,
+                     )
++                    await self._live_idle.finish()
+                     _start_pacing()
+                     for pc, bf, st in pending:
+                         if st:
+@@ -2923,6 +2939,7 @@ class FlashTalkRunner:
+                         len(pending),
+                         (len(pending) * chunk_samples) / sample_rate,
+                     )
++                    await self._live_idle.finish()
+                     _start_pacing()
+                     for pc, buffered_frames, st in pending:
+                         if st:
+@@ -3067,18 +3084,21 @@ class FlashTalkRunner:
+         pcm_chunk: np.ndarray,
+         *,
+         source: str = "live",
++        deliver: Callable[[list[np.ndarray]], None] | None = None,
+     ) -> list[Any]:
+         """Generate frames for one audio chunk without enqueueing playback."""
+         import time as _t
+         t0 = _t.monotonic()
+-        if source == "idle" and (self._speaking or self._closed):
++        if source == "idle" and self._live_idle.blocked:
+             return []
++        if source == "live":
++            self._live_idle.reply_rendering = True
+         pcm_chunk = np.asarray(pcm_chunk, dtype=np.int16)
+         if pcm_chunk.size == 0:
+             log.debug("Skipping empty %s generate: session=%s", source, self.session_id)
+             return []
+         async with self._generate_lock:
+-            if source == "idle" and (self._speaking or self._closed):
++            if source == "idle" and self._live_idle.blocked:
+                 return []
+             try:
+                 frames = await self.flashtalk.generate(pcm_chunk)
+@@ -3102,6 +3122,8 @@ class FlashTalkRunner:
+                         raise
+                 else:
+                     raise
++            if deliver is not None:
++                deliver([frame.data for frame in frames])
+         t1 = _t.monotonic()
+         log.info(
+             "FlashTalk %s generate: %d frames in %.2fs, vq=%d aq=%d",
+@@ -3327,6 +3349,7 @@ class FlashTalkRunner:
+         # WebRTC：清缓冲并重置时钟，避免打断后仍播放旧一段的音画。
+         if self.webrtc:
+             try:
++                self._live_idle.before_interrupt()
+                 self.webrtc.clear_media_queues()
+                 self.webrtc.reset_clocks()
+             except Exception:
+@@ -3343,7 +3366,8 @@ class FlashTalkRunner:
+         if ref is not None and ref.exists():
+             if was_busy:
+                 try:
+-                    await self._reset_flashtalk_session(ref)
++                    async with self._generate_lock:
++                        await self._reset_flashtalk_session(ref)
+                 except Exception:
+                     log.exception("FlashTalk session reset after interrupt failed")
+             else:
+@@ -3378,6 +3402,7 @@ class FlashTalkRunner:
+                 await self._idle_task
+             except asyncio.CancelledError:
+                 pass
++        await self._live_idle.close()
+         controller = getattr(self, "output_controller", None)
+         if controller is not None:
+             try:

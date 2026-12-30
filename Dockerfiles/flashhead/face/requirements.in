@@ -1,0 +1,41 @@
+# SoulX-FlashHead at the versions its README names. flash_attn is not installed:
+# SageAttention, built in the Dockerfile, is faster and is what it prefers.
+torch==2.7.1+cu128
+torchvision==0.22.1+cu128
+torchaudio==2.7.1+cu128
+xformers==0.0.31
+transformers==4.57.3
+# Later ones need a newer PyTorch or have moved things it imports.
+diffusers==0.36.0
+accelerate==1.12.0
+tokenizers
+xfuser==0.4.5
+optimum-quanto==0.2.6
+numpy<2
+mediapipe==0.10.21
+decord
+easydict
+einops
+ftfy
+imageio
+imageio-ffmpeg
+librosa
+loguru
+pillow
+pyloudnorm
+PyYAML
+regex
+safetensors
+scikit-image
+sentencepiece
+tqdm
+# For the parts of vLLM that FlashHead's fast mode uses. vLLM itself is installed in
+# the Dockerfile, without the rest of what it asks for.
+blake3
+cachetools
+cbor2
+msgspec
+pybase64
+pydantic
+pyzmq
+setproctitle

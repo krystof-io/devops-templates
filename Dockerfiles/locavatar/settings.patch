@@ -1,0 +1,1147 @@
+diff --git a/apps/web/server/live_settings.py b/apps/web/server/live_settings.py
+new file mode 100644
+index 0000000..980fabe
+--- /dev/null
++++ b/apps/web/server/live_settings.py
+@@ -0,0 +1,177 @@
++"""Operator settings for the live avatar. Every one is required; there are no defaults.
++
++At start, numbers and choices come from environment variables and wording from the TOML
++file named by AVATAR_FILE. Anything missing, misspelt or out of range stops the server.
++The page can change them while the server runs; a restart goes back to those two sources.
++"""
++
++import json
++import os
++import sys
++import tomllib
++from pathlib import Path
++from types import SimpleNamespace
++
++# Decoder choice -> the file it needs under the H3 model folder.
++H3_DECODERS = {
++    "fast8": "vae/fast-8L/decoder.safetensors",
++    "sol24": "vae/fast_h3_vae_noncausal_24l_bf16.safetensors",
++    "full": "vae/minimax_h3_video_vae_fp16.safetensors",
++}
++# key -> (type, lowest, highest). The environment variable is the key in capitals.
++NUMBERS = {
++    "video_bitrate_kbps": (int, 500, 14000),        # 14000 is the ceiling of the H.264 level the page asks for
++    "endpoint_silence_seconds": (float, 0.3, 2.0),  # below 0.3 the early LLM request has no time to start
++    "reply_max_sentences": (int, 1, 5),
++    "reply_max_chars": (int, 20, 180),              # the engines render at most 12 s of speech
++    "reply_max_tokens": (int, 10, 400),
++}
++CHOICES = {
++    "video_preset": ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"),
++    "h3_decoder": tuple(H3_DECODERS),
++}
++# key -> (section and entry in the file, longest text)
++TEXTS = {
++    "name": ("", "name", 40),
++    "greeting": ("", "greeting", 180),
++    "personality": ("", "personality", 6000),
++    "lines_thinking": ("lines", "thinking", 180),
++    "lines_fallback": ("lines", "fallback", 180),
++    "lines_capabilities": ("lines", "capabilities", 180),
++    "lines_who": ("lines", "who", 180),
++    "lines_hello": ("lines", "hello", 180),
++    "lines_thanks": ("lines", "thanks", 180),
++    "motion_h3_speaking": ("motion", "h3_speaking", 2000),
++    "motion_h3_idle": ("motion", "h3_idle", 2000),
++    "motion_s3": ("motion", "s3", 2000),
++}
++LISTS = ("lines_thinking",)
++# What a change needs before it shows: the spoken clips rendered again, or the engine restarted.
++SPEECH = tuple(key for key in TEXTS if key == "greeting" or key.startswith("lines_"))
++ENGINE = {"h3": ("h3_decoder", "motion_h3_speaking", "motion_h3_idle"), "vidu-s3": ("motion_s3",)}
++
++SETTINGS = SimpleNamespace()   # what the server uses: {name} filled in
++raw = {}                       # as written, {name} kept
++started_with = {}              # `raw` at start
++h3_root = None
++
++
++def check(key, value):
++    """The cleaned value, or ValueError saying what was expected."""
++    if key in NUMBERS:
++        kind, low, high = NUMBERS[key]
++        try:
++            number = kind(str(value).strip())
++        except ValueError:
++            number = None
++        if number is None or not low <= number <= high:
++            raise ValueError(f"expected a number from {low} to {high}")
++        return number
++    if key in CHOICES:
++        if value not in CHOICES[key]:
++            raise ValueError(f"expected one of {', '.join(CHOICES[key])}")
++        if key == "h3_decoder" and h3_root is not None and not (h3_root / H3_DECODERS[value]).is_file():
++            raise ValueError(f"{h3_root / H3_DECODERS[value]} is not downloaded")
++        return value
++    if key not in TEXTS:
++        raise ValueError("unknown setting")
++    longest = TEXTS[key][2]
++    items = value if key in LISTS else [value]
++    if not isinstance(items, list) or not items or not all(isinstance(item, str) and item.strip() for item in items):
++        raise ValueError("expected a list of texts, none empty" if key in LISTS else "expected a text, not empty")
++    # Line breaks are only for reading.
++    items = [" ".join(item.split()) for item in items]
++    if len(items) > 5 or any(len(item) > longest for item in items):
++        raise ValueError(f"too long: at most {longest} characters" + (" each, 5 texts" if key in LISTS else ""))
++    return items if key in LISTS else items[0]
++
++
++def publish(values):
++    raw.clear()
++    raw.update(values)
++    fill = lambda text: text.replace("{name}", values["name"])
++    SETTINGS.__dict__.update({
++        key: value if key not in TEXTS else tuple(map(fill, value)) if key in LISTS else fill(value)
++        for key, value in values.items()})
++
++
++def load(h3_models=None):
++    """Read everything at start, or exit naming everything that is wrong."""
++    global h3_root
++    h3_root = Path(h3_models) if h3_models is not None else None
++    problems, values, path = [], {}, os.environ.get("AVATAR_FILE", "")
++    given = {key: (key.upper(), os.environ.get(key.upper(), "").strip()) for key in (*NUMBERS, *CHOICES)}
++    try:
++        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
++    except (OSError, ValueError) as error:
++        problems.append(f"AVATAR_FILE={path!r}: {error}")
++    else:
++        entries = {}
++        for key, value in data.items():
++            if isinstance(value, dict):
++                entries |= {(key, inner): content for inner, content in value.items()}
++            else:
++                entries["", key] = value
++        for key, (section, entry, _) in TEXTS.items():
++            given[key] = (f"{path}: {section + '.' if section else ''}{entry}", entries.pop((section, entry), None))
++        problems += [f"{path}: unknown entry {'.'.join(filter(None, place))}" for place in entries]
++    for key, (label, value) in given.items():
++        try:
++            values[key] = check(key, value)
++        except ValueError as error:
++            problems.append(f"{label}: {error}" + (f", not {value!r}" if key not in TEXTS else ""))
++    if problems:
++        sys.exit("Settings are missing or wrong:\n  " + "\n  ".join(problems))
++    publish(values)
++    started_with.update(values)
++
++
++def change(changes):
++    """Apply changes from the page, all or none. Returns the keys whose effective value changed."""
++    if not isinstance(changes, dict):
++        raise ValueError("expected an object")
++    values, problems = dict(raw), []
++    for key, value in changes.items():
++        try:
++            values[key] = check(key, value)
++        except ValueError as error:
++            problems.append(f"{key}: {error}")
++    if problems:
++        raise ValueError("; ".join(problems))
++    before = dict(SETTINGS.__dict__)
++    publish(values)
++    return {key for key, value in SETTINGS.__dict__.items() if before[key] != value}
++
++
++def manifest():
++    """What differs from the start values, written the way deployment.yaml and avatar.toml want it."""
++    changed = [key for key in raw if raw[key] != started_with[key]]
++    numbers = [key for key in changed if key not in TEXTS]
++    texts = [key for key in changed if key in TEXTS]
++    parts = []
++    if numbers:
++        parts.append("# deployment.yaml, under env:\n" + "\n".join(
++            f'- name: {key.upper()}\n  value: "{raw[key]}"' for key in numbers))
++    if texts:
++        lines, last = ["# avatar.toml"], ""
++        for key in texts:
++            section, entry, _ = TEXTS[key]
++            if section != last:
++                lines.append(f"[{section}]")
++                last = section
++            # A JSON string is also a TOML string, except for this one character.
++            lines.append(f"{entry} = " + json.dumps(raw[key], ensure_ascii=False).replace("\x7f", "\\u007f"))
++        parts.append("\n".join(lines))
++    return "\n\n".join(parts)
++
++
++def describe():
++    """Everything the page needs to draw its settings panel."""
++    return {
++        "values": raw, "started_with": started_with, "manifest": manifest(),
++        "numbers": {key: {"min": low, "max": high, "step": 1 if kind is int else 0.1}
++                    for key, (kind, low, high) in NUMBERS.items()},
++        "choices": CHOICES, "lengths": {key: longest for key, (_, _, longest) in TEXTS.items()},
++        "h3_decoders": [key for key, file in H3_DECODERS.items() if h3_root is None or (h3_root / file).is_file()],
++        "speech": SPEECH, "engine": ENGINE,
++    }
+diff --git a/apps/web/server/vidu_live.py b/apps/web/server/vidu_live.py
+index 8c9fac9..f43d29a 100644
+--- a/apps/web/server/vidu_live.py
++++ b/apps/web/server/vidu_live.py
+@@ -34,6 +34,8 @@ import vidu_live_portrait as portraits
+ import vidu_live_tts as tts
+ import wearact_live
+ import loxi_live
++import live_settings
++from live_settings import SETTINGS
+ from vidu_live_llm import DialogueConfig, DialogueError
+ 
+ FPS = 24
+@@ -44,6 +46,8 @@ START_LEAD_FRAMES = 4
+ NATIVE_AUDIO_LEAD_FRAMES = 1
+ ASR_RATE = 16000
+ MAX_CLONE_AUDIO_BYTES = 20 * 1024 * 1024
++# Longest typed message, in characters.
++MAX_TYPED = 2000
+ class Geometry:
+     """Size of the frames the worker streams, fixed for as long as a worker lives.
+ 
+@@ -66,8 +70,6 @@ IDLE_SEEDS = (43, 44, 45)
+ IDLE_SECONDS = 3
+ # Used until the worker has reported real window intervals.
+ DEFAULT_WINDOW_INTERVAL = 0.65
+-# Silence that ends an utterance. Silero VAD separates pauses from speech well enough to end turns sooner.
+-ENDPOINT_SILENCE = {"silero": 0.4, "energy": 0.55}
+ # Ask the LLM before the endpoint once the partial transcript has been quiet this long.
+ SPECULATE_SILENCE = 0.2
+ VAD_CHUNK = 512
+@@ -104,6 +106,19 @@ QUICK_REPLIES = (CAPABILITIES, FALLBACKS, NAMES, HELLOS, THANKS)
+ ACKNOWLEDGEMENTS = {"zh": ("嗯，我想想。", "嗯，让我想一想。"), "en": ("Hmm, let me think.", "Okay, one moment.")}
+ 
+ 
++def apply_texts(languages):
++    """Replace the built-in wording with the operator's, for the languages this server offers."""
++    for language in languages:
++        LANGUAGES[language] = SETTINGS.greeting
++        DIALOGUE_PROMPTS[language] = SETTINGS.personality
++        ACKNOWLEDGEMENTS[language] = SETTINGS.lines_thinking
++        FALLBACKS[language] = SETTINGS.lines_fallback
++        CAPABILITIES[language] = SETTINGS.lines_capabilities
++        NAMES[language] = SETTINGS.lines_who
++        HELLOS[language] = SETTINGS.lines_hello
++        THANKS[language] = SETTINGS.lines_thanks
++
++
+ def reply_plan(text, language):
+     compact = re.sub(r"[^\w\u4e00-\u9fff]", "", text.lower())
+     if language == "zh":
+@@ -333,9 +348,9 @@ class NativeWorker:
+             ]
+             if getattr(config, "h3_lora", None):
+                 command += ["--h3-lora", str(config.h3_lora)]
+-            command += ["--prompt",
+-                        "Locked tripod portrait. Keep the face centered at a constant size and the background still. "
+-                        "Relaxed posture, with very small head movements, natural blinks and subtle breathing."]
++            command += ["--h3-vae", SETTINGS.h3_decoder,
++                        "--h3-speaking-prompt", SETTINGS.motion_h3_speaking,
++                        "--h3-idle-prompt", SETTINGS.motion_h3_idle]
+         else:
+             s3_bin = getattr(config, "s3_engine", None) or config.engine
+             weights = config.models / "upscale_models/nanovsr_644k_x4.safetensors"
+@@ -345,8 +360,7 @@ class NativeWorker:
+             command = [str(s3_bin), "--live-worker", "--model-root", str(config.models), "--image", str(portrait),
+                        "--avatar-size", str(width), str(height), *upscale, "--output", str(config.work),
+                        *cache_args, *engine_flags, "--prompt",
+-                       "Locked tripod portrait. Keep the face centered at a constant size and the background still. "
+-                       "Relaxed posture, with very small head movements, natural blinks and subtle breathing."]
++                       SETTINGS.motion_s3]
+         with (config.work / "native.log").open("ab", buffering=0) as log:
+             self.process = await asyncio.create_subprocess_exec(
+                 *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log,
+@@ -527,10 +541,10 @@ class LiveMp4:
+             "movflags": "empty_moov+default_base_moof+frag_keyframe", "frag_duration": "166667", "flush_packets": "1",
+         })
+         self.video = self.container.add_stream("libx264", rate=FPS, options={
+-            "preset": "ultrafast", "tune": "zerolatency", "profile": "baseline", "level": "3.1",
++            "preset": SETTINGS.video_preset, "tune": "zerolatency", "profile": "baseline", "level": "3.1",
+         })
+         self.video.width, self.video.height, self.video.pix_fmt = GEOMETRY.width, GEOMETRY.height, "yuv420p"
+-        self.video.bit_rate, self.video.gop_size, self.video.thread_count = 2_100_000, FPS, 2
++        self.video.bit_rate, self.video.gop_size, self.video.thread_count = SETTINGS.video_bitrate_kbps * 1000, FPS, 2
+         self.audio = self.container.add_stream("aac", rate=RATE)
+         self.audio.layout, self.audio.bit_rate = "stereo", 96_000
+         self.container.start_encoding()
+@@ -611,7 +625,7 @@ class Session:
+         self.acknowledgements = 0
+         vad = service.vad
+         self.vad = SileroVad(vad) if vad is not None else None
+-        self.endpoint_silence = ENDPOINT_SILENCE["silero" if vad is not None else "energy"]
++        self.endpoint_silence = SETTINGS.endpoint_silence_seconds
+ 
+     def send(self, stage, **data):
+         if self.closed:
+@@ -853,6 +867,13 @@ class Session:
+         else:
+             self.release(turn)
+ 
++    def say(self, text):
++        """Answer a typed message, replacing whatever is being said or heard."""
++        text = " ".join(str(text).split())[:MAX_TYPED]
++        if text and not self.closed:
++            self.begin()
++            self.finish(text, time.monotonic(), 0)
++
+     async def microphone(self, packets):
+         resampler = av.AudioResampler(format="s16", layout="mono", rate=ASR_RATE)
+         preroll = bytearray()
+@@ -865,6 +886,7 @@ class Session:
+         partial_at = 0
+         mic_receiving = False
+         turn_started = False
++        spoken_turn = None
+         previous_partial = ""
+         async for packet in packets:
+             if self.closed:
+@@ -899,6 +921,10 @@ class Session:
+                     partial_at, silence = 0, 0
+                     turn_started = False
+                     previous_partial = ""
++                if turn_started and self.current_turn is not spoken_turn:
++                    # A typed message took over while this was being said.
++                    heard, onset, onset_silence, turn_started = 0, 0, 0, False
++                    continue
+                 heard += len(sample)
+                 silence = 0 if voiced else silence + len(sample)
+                 pcm_buf.extend(raw)
+@@ -911,6 +937,7 @@ class Session:
+                         if not reply_active or text == previous_partial:
+                             self.begin()
+                             turn_started = True
++                            spoken_turn = self.current_turn
+                     if turn_started:
+                         self.partial(text, silence < int(0.35 * ASR_RATE), silence / ASR_RATE)
+                     previous_partial = text
+@@ -1250,11 +1277,11 @@ class Service:
+             except Exception as error:
+                 LOG.warning("Skipping custom voice %s: %s", path.name, error)
+ 
+-    async def _apply_voice(self, voice):
++    async def _apply_voice(self, voice, force=False):
+         """Switch to a registered voice, keeping the video worker alive when already warm."""
+-        if voice == self.voice:
++        if voice == self.voice and not force:
+             return
+-        if not self.idle:
++        if not self.idle or self.tts is None:
+             self.voice = voice
+             await self.reconfigure(None, self.size_key, self.fit)
+             return
+@@ -1276,6 +1303,24 @@ class Service:
+             self.phase, self.error = "generating_intro", None
+             self.warmup_task = asyncio.create_task(self.rewarm_voice())
+ 
++    async def get_settings(self, _request):
++        return web.json_response(live_settings.describe(), headers={"Cache-Control": "no-store"})
++
++    async def set_settings(self, request):
++        """Change settings from the page. They last until the server restarts."""
++        self.check_origin(request)
++        try:
++            changed = live_settings.change(await request.json())
++        except ValueError as error:
++            raise web.HTTPBadRequest(text=str(error)) from error
++        apply_texts(self.config.language)
++        LOG.info("Settings changed from the page: %s", ", ".join(sorted(changed)) or "none")
++        if changed & set(live_settings.ENGINE[self.engine_type]):
++            await self.reconfigure(None, self.size_key, self.fit)
++        elif changed & set(live_settings.SPEECH):
++            await self._apply_voice(self.voice, force=True)
++        return web.json_response({**live_settings.describe(), "phase": self.phase})
++
+     async def set_voice(self, request):
+         """Pick the TTS voice. Only the prerendered speech clips depend on the voice, so when the
+         worker and idle loop are already warm we keep them alive and only re-render intros."""
+@@ -1373,6 +1418,7 @@ class Service:
+ 
+     async def status(self, _request):
+         return web.json_response({"phase": self.phase, "error": self.error, "languages": self.config.language,
++                                  "avatar_name": SETTINGS.name,
+                                   "busy": self.session is not None, "proxy_origins": self.config.allowed_origin,
+                                   "configured_dialogue": self.default_dialogue is not None,
+                                   "sizes": [{"key": key, "short": spec["short"], "scale": spec["scale"]}
+@@ -1448,6 +1494,10 @@ class Service:
+         async def microphone():
+             initial = True
+             async for message in socket:
++                if message.type == web.WSMsgType.TEXT and message.data.startswith('{"say":'):
++                    with contextlib.suppress(ValueError):
++                        session.say(json.loads(message.data)["say"])
++                    continue
+                 if initial and message.type == web.WSMsgType.TEXT:
+                     initial = False
+                     try:
+@@ -1468,7 +1518,11 @@ class Service:
+             muxer = LiveMp4()
+             try:
+                 await asyncio.wait_for(socket.send_bytes(muxer.drain()), 3)
+-                session.introduce()
++                # A conversation opened by typing answers the message instead of greeting first.
++                if request.query.get("greet") == "0":
++                    session.send("idle")
++                else:
++                    session.introduce()
+                 index = 0
+                 while not socket.closed:
+                     await session.playback.pace(index / FPS)
+@@ -1532,6 +1586,9 @@ class Service:
+             def channel_message(message):
+                 if message == "close":
+                     asyncio.create_task(session.close())
++                elif isinstance(message, str) and message.startswith('{"say":'):
++                    with contextlib.suppress(ValueError):
++                        session.say(json.loads(message)["say"])
+ 
+             @channel.on("close")
+             def channel_closed():
+@@ -1609,6 +1666,8 @@ def main():
+     parser.add_argument("--env", type=Path, default=Path(__file__).resolve().parents[3] / ".env",
+                         help="Optional file holding LOCAVATAR_LLM_* settings. See .env.example.")
+     config = parser.parse_args()
++    live_settings.load(config.h3_models)
++    apply_texts(config.language)
+     # Auto-discover sibling vidu_generate and h3_stream_daemon binaries so both engines can be switched live.
+     if config.s3_engine is None:
+         cand_s3 = config.engine if config.engine.name == "vidu_generate" else config.engine.with_name("vidu_generate")
+@@ -1673,6 +1732,8 @@ def main():
+     app.router.add_get("/api/avatar-live/poster", poster)
+     app.router.add_post("/api/avatar-live/portrait", service.set_portrait)
+     app.router.add_post("/api/avatar-live/engine", service.set_engine)
++    app.router.add_get("/api/avatar-live/settings", service.get_settings)
++    app.router.add_post("/api/avatar-live/settings", service.set_settings)
+     app.router.add_post("/api/avatar-live/voice", service.set_voice)
+     app.router.add_post("/api/avatar-live/voice/clone", service.clone_voice)
+     app.router.add_post("/api/avatar-live/voice/preview", service.preview_clone_voice)
+diff --git a/apps/web/server/vidu_live_llm.py b/apps/web/server/vidu_live_llm.py
+index 15ee94b..8fdfabf 100644
+--- a/apps/web/server/vidu_live_llm.py
++++ b/apps/web/server/vidu_live_llm.py
+@@ -11,6 +11,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, Thr
+ from aiohttp.helpers import is_ip_address
+ from yarl import URL
+ 
++from live_settings import SETTINGS
++
+ 
+ RESPONSE_LIMIT = 65536
+ # Hosted reasoning models answer in seconds even with thinking off, so the budget is generous; a reply that
+@@ -52,8 +54,19 @@ def spoken(text):
+     return None if text[:1] in ASIDE else text
+ 
+ 
+-async def first_sentence(content):
+-    """Read a streamed Chat Completions response only until its first complete spoken sentence."""
++def leading_sentences(text, count):
++    """The first `count` complete sentences of text, or None while there are fewer."""
++    end = 0
++    for _ in range(count):
++        match = SENTENCE.match(text, end + (text[end:end + 1] == " "))
++        if not match:
++            return None
++        end = match.end()
++    return text[:end]
++
++
++async def first_sentences(content):
++    """Read a streamed Chat Completions response only until it holds enough complete spoken sentences."""
+     received, parts, finish = 0, [], None
+     async for line in content:
+         received += len(line)
+@@ -75,9 +88,9 @@ async def first_sentence(content):
+             parts.append(delta["content"])
+         finish = choice.get("finish_reason") or finish
+         text = spoken("".join(parts))
+-        sentence = SENTENCE.match(text) if text else None
+-        if sentence:
+-            return sentence[0], "stop"
++        sentences = leading_sentences(text, SETTINGS.reply_max_sentences) if text else None
++        if sentences:
++            return sentences, "stop"
+     # A stream that ended mid-aside produced only reasoning; an empty answer falls back to a built-in reply.
+     return spoken("".join(parts)) or "", finish
+ 
+@@ -142,9 +155,9 @@ class DialogueConfig:
+             path += "/chat/completions" if path else "/v1/chat/completions"
+         return cls(url.with_path(path), model, api_key, trusted)
+ 
+-    async def complete(self, messages, max_tokens=60):
++    async def complete(self, messages):
+         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+-        body = {"model": self.model, "messages": messages, "max_tokens": max_tokens, "stream": True,
++        body = {"model": self.model, "messages": messages, "max_tokens": SETTINGS.reply_max_tokens, "stream": True,
+                 **THINKING_OFF}
+         resolver = None if self.trusted else PublicResolver()
+         try:
+@@ -171,7 +184,7 @@ class DialogueConfig:
+             if response.status != 200:
+                 raise DialogueError(f"LLM 接口返回 HTTP {response.status}。")
+             if response.content_type == "text/event-stream":
+-                text, finish = await first_sentence(response.content)
++                text, finish = await first_sentences(response.content)
+             else:
+                 try:
+                     await response.content.readexactly(RESPONSE_LIMIT + 1)
+@@ -182,8 +195,9 @@ class DialogueConfig:
+                 choice = payload["choices"][0]
+                 text, finish = spoken(choice["message"]["content"] or ""), choice.get("finish_reason")
+             answer = " ".join(text.split()).strip(' "“”') if isinstance(text, str) else ""
+-            if finish == "length" or len(answer) > 90:
+-                answer = re.match(r".{0,89}[。！？.!?]", answer[:90])
++            limit = SETTINGS.reply_max_chars
++            if finish == "length" or len(answer) > limit:
++                answer = re.match(rf".{{0,{limit - 1}}}[。！？.!?]", answer[:limit])
+                 answer = answer[0] if answer else ""
+             if not answer:
+                 raise DialogueError("LLM 接口没有返回可朗读的文本，请检查模型和接口。")
+diff --git a/apps/web/src/avatar-live-proxy.ts b/apps/web/src/avatar-live-proxy.ts
+index 9ead790..3481e16 100644
+--- a/apps/web/src/avatar-live-proxy.ts
++++ b/apps/web/src/avatar-live-proxy.ts
+@@ -3,30 +3,40 @@ const playbackBufferSeconds = 0.4;
+ 
+ export type DialogueConfig = { endpoint: string; model: string; api_key: string };
+ 
++export type ProxyStream = {
++  close: () => void;
++  say: (text: string) => void;
++  attachMicrophone: (microphone: MediaStream) => Promise<void>;
++};
++
+ export async function openProxyStream(options: {
+   endpoint: string;
+   language: string;
+   dialogue: DialogueConfig | null;
+   audio: AudioContext;
+-  microphone: MediaStream;
++  /** Null for a conversation by typing; attachMicrophone adds one later. */
++  microphone: MediaStream | null;
++  /** Typed message to open with, instead of the greeting. */
++  opening: string | null;
+   player: HTMLVideoElement;
+   onMessage: (event: string) => void;
+   onConnected: () => void;
+   onError: (message: string) => void;
+-}) {
+-  const { endpoint, language, dialogue, audio, microphone, player, onMessage, onConnected, onError } = options;
++}): Promise<ProxyStream | undefined> {
++  const { endpoint, language, dialogue, audio, microphone, opening, player, onMessage, onConnected, onError } = options;
+   if (!globalThis.MediaSource?.isTypeSupported(mime)) throw new Error('浏览器无法播放代理音视频流，请使用 Chromium 浏览器');
+-  await audio.audioWorklet.addModule('/assets/avatar-mic.js');
++  if (microphone) await audio.audioWorklet.addModule('/assets/avatar-mic.js');
+   if (audio.state === 'closed') return;
+ 
+-  const input = audio.createMediaStreamSource(microphone);
+-  const capture = new AudioWorkletNode(audio, 'avatar-microphone');
++  let input: MediaStreamAudioSourceNode | undefined;
++  let capture: AudioWorkletNode | undefined;
+   const source = new MediaSource();
+   const playbackUrl = URL.createObjectURL(source);
+   const address = new URL(`${endpoint}/stream`, location.href);
+   address.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+   address.searchParams.set('language', language);
+   address.searchParams.set('rate', String(audio.sampleRate));
++  if (opening !== null) address.searchParams.set('greet', '0');
+   const socket = new WebSocket(address);
+   socket.binaryType = 'arraybuffer';
+   let buffer: SourceBuffer | undefined;
+@@ -89,8 +99,8 @@ export async function openProxyStream(options: {
+   }, { once: true });
+   socket.onopen = () => {
+     if (dialogue) socket.send(JSON.stringify(dialogue));
+-    input.connect(capture);
+-    capture.connect(audio.destination);
++    if (opening !== null) say(opening);
++    if (microphone) captureFrom(microphone);
+   };
+   socket.onmessage = ({ data }) => {
+     if (closed) return;
+@@ -105,26 +115,47 @@ export async function openProxyStream(options: {
+   };
+   socket.onclose = () => fail('代理音视频连接已断开');
+   socket.onerror = () => fail('无法建立代理音视频连接');
+-  capture.port.onmessage = ({ data }) => {
+-    if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 64000) socket.send(data);
+-  };
++
++  function say(text: string) {
++    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ say: text }));
++  }
++
++  function captureFrom(stream: MediaStream) {
++    input = audio.createMediaStreamSource(stream);
++    capture = new AudioWorkletNode(audio, 'avatar-microphone');
++    capture.port.onmessage = ({ data }) => {
++      if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 64000) socket.send(data);
++    };
++    input.connect(capture);
++    capture.connect(audio.destination);
++  }
++
+   player.addEventListener('playing', playing, { once: true });
+   player.addEventListener('waiting', waiting);
+   player.autoplay = false;
+   player.src = playbackUrl;
+ 
+-  return () => {
++  function close() {
+     closed = true;
+     clearTimeout(timer);
+     player.removeEventListener('playing', playing);
+     player.removeEventListener('waiting', waiting);
+     player.autoplay = true;
+     if (socket.readyState < WebSocket.CLOSING) socket.close();
+-    capture.port.close();
+-    input.disconnect();
+-    capture.disconnect();
++    capture?.port.close();
++    input?.disconnect();
++    capture?.disconnect();
+     player.removeAttribute('src');
+     player.load();
+     URL.revokeObjectURL(playbackUrl);
++  }
++
++  return {
++    close,
++    say,
++    async attachMicrophone(stream) {
++      await audio.audioWorklet.addModule('/assets/avatar-mic.js');
++      if (!closed && !capture) captureFrom(stream);
++    },
+   };
+ }
+diff --git a/apps/web/src/avatar-live.tsx b/apps/web/src/avatar-live.tsx
+index 91ad0c7..de6b17b 100644
+--- a/apps/web/src/avatar-live.tsx
++++ b/apps/web/src/avatar-live.tsx
+@@ -1,10 +1,11 @@
+ import { useEffect, useRef, useState } from 'react';
+ import { createRoot } from 'react-dom/client';
+-import { ChevronRight, Gauge, Mic, MicOff, MessageSquare, Plus, Square, Trash2, Upload, UserRound, X } from 'lucide-react';
++import { ChevronRight, Gauge, Mic, MicOff, MessageSquare, Plus, SendHorizontal, Settings, Square, Trash2, Upload, UserRound, X } from 'lucide-react';
+ import { LogoMark } from './design/LogoMark';
+ import { openProxyStream, type DialogueConfig } from './avatar-live-proxy';
+ import { TryOnPanel } from './tryon-panel';
+ import { SwapPanel } from './swap-panel';
++import { SettingsPanel } from './settings-panel';
+ import './styles/avatar-live.css';
+ 
+ const endpoint = '/api/avatar-live';
+@@ -18,7 +19,7 @@ type VideoEngineOption = { key: string; name: string };
+ type SavedModel = DialogueConfig & { id: string; name: string };
+ type Status = {
+   phase: string; error: string | null; languages: Language[]; busy: boolean;
+-  proxy_origins?: string[]; server_clock_ms?: number; configured_dialogue?: boolean;
++  avatar_name?: string; proxy_origins?: string[]; server_clock_ms?: number; configured_dialogue?: boolean;
+   sizes?: SizeOption[]; size?: string; fit?: string;
+   avatar_width?: number; avatar_height?: number; output_width?: number; output_height?: number;
+   voices?: VoiceOption[]; voice?: string | null;
+@@ -33,7 +34,10 @@ type Event = {
+   cached?: boolean; first_window_ms?: number; buffered_frames?: number; total_frames?: number; underrun_frames?: number;
+   react_wait_ms?: number;
+ };
+-type Connection = { microphone: MediaStream; proxy: boolean; close: () => void };
++type Connection = {
++  microphone: MediaStream | null; proxy: boolean; close: () => void;
++  say?: (text: string) => void; attachMicrophone?: (microphone: MediaStream) => Promise<void>;
++};
+ type ReplyTiming = {
+   turn: number; speechEndedAt: number; endpointMs: number; replyMediaTime?: number;
+   queuedMs?: number; scheduledMs?: number;
+@@ -110,6 +114,11 @@ const copy = {
+     you: '你',
+     avatarName: '洛洛',
+     micDisconnected: '尚未连接麦克风',
++    micOff: '麦克风未开启，可直接打字',
++    micOn: '开启麦克风',
++    typeHere: '输入消息，无需麦克风',
++    send: '发送',
++    settings: '设置',
+     micMuted: '麦克风已静音',
+     micReady: '可以开口说话',
+     micWaiting: '正在等待麦克风音频',
+@@ -227,6 +236,11 @@ const copy = {
+     you: 'You',
+     avatarName: 'Luo',
+     micDisconnected: 'Microphone not connected',
++    micOff: 'Microphone off. Type below.',
++    micOn: 'Turn on microphone',
++    typeHere: 'Type a message (no mic needed)',
++    send: 'Send',
++    settings: 'Settings',
+     micMuted: 'Microphone muted',
+     micReady: 'Speak anytime',
+     micWaiting: 'Waiting for mic audio',
+@@ -315,7 +329,7 @@ function waitForIce(peer: RTCPeerConnection) {
+ 
+ function dispose(connection: Connection) {
+   connection.close();
+-  for (const track of connection.microphone.getTracks()) track.stop();
++  for (const track of connection.microphone?.getTracks() || []) track.stop();
+ }
+ 
+ function seconds(milliseconds?: number | null) {
+@@ -347,6 +361,9 @@ function AvatarLive() {
+   const [connecting, setConnecting] = useState(false);
+   const [muted, setMuted] = useState(false);
+   const [micReceiving, setMicReceiving] = useState(false);
++  const [micAttached, setMicAttached] = useState(false);
++  const [message, setMessage] = useState('');
++  const [settingsOpen, setSettingsOpen] = useState(false);
+   const [transcript, setTranscript] = useState('');
+   const [reply, setReply] = useState('');
+   const [early, setEarly] = useState(false);
+@@ -506,6 +523,7 @@ function AvatarLive() {
+     if (player.current) player.current.srcObject = null;
+     setConnected(false);
+     setMicReceiving(false);
++    setMicAttached(false);
+     setConnecting(false);
+     setStage('');
+     activeTurn.current = undefined;
+@@ -842,7 +860,41 @@ function AvatarLive() {
+     if (t.stages[event.stage] && (event.stage !== 'speaking' || !connection.current?.proxy)) setStage(event.stage);
+   }
+ 
+-  async function connect() {
++  async function openMicrophone() {
++    if (!navigator.mediaDevices?.getUserMedia) throw new Error(t.needHttps);
++    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
++  }
++
++  async function turnOnMicrophone() {
++    const current = connection.current;
++    if (!current?.attachMicrophone || current.microphone) return;
++    setError('');
++    try {
++      const microphone = await openMicrophone();
++      if (connection.current !== current || current.microphone) {
++        for (const track of microphone.getTracks()) track.stop();
++        return;
++      }
++      current.microphone = microphone;
++      await current.attachMicrophone(microphone);
++      setMuted(false);
++      setMicAttached(true);
++    } catch (failure) {
++      setError(failure instanceof Error ? failure.message : t.connectFailed);
++    }
++  }
++
++  function sendMessage() {
++    const text = message.trim();
++    if (!text) return;
++    if (connected && connection.current?.say) connection.current.say(text);
++    else if (canConnect) void connect(text);
++    else return;
++    setMessage('');
++  }
++
++  /** Start a conversation by voice or, given an opening message, by typing: no microphone is asked for. */
++  async function connect(opening: string | null = null) {
+     setError('');
+     setDialogueWarning('');
+     setConnecting(true);
+@@ -858,25 +910,30 @@ function AvatarLive() {
+       : null;
+     let audio: AudioContext | undefined;
+     try {
+-      if (!navigator.mediaDevices?.getUserMedia) throw new Error(t.needHttps);
++      if (opening === null && !navigator.mediaDevices?.getUserMedia) throw new Error(t.needHttps);
+       if (status?.proxy_origins?.includes(location.origin)) {
+         audio = new AudioContext();
+         void audio.resume().catch(() => {});
+       }
+-      const microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
++      const microphone = opening === null ? await openMicrophone() : null;
++      setMicAttached(Boolean(microphone));
+       const current: Connection = { microphone, proxy: Boolean(audio && player.current), close: () => {} };
+       connection.current = current;
+       if (audio && player.current) {
+         const context = audio;
+         current.close = () => { void context.close(); };
+-        const closeStream = await openProxyStream({
+-          endpoint, language, dialogue: llm, audio: context, microphone, player: player.current,
++        const stream = await openProxyStream({
++          endpoint, language, dialogue: llm, audio: context, microphone, opening, player: player.current,
+           onMessage: message => { if (connection.current === current) onEvent(JSON.parse(message)); },
+           onConnected: () => { setConnected(true); setConnecting(false); },
+           onError: message => { stop(); setError(message); },
+         });
+-        if (connection.current !== current) closeStream?.();
+-        else current.close = () => { closeStream?.(); void context.close(); };
++        if (connection.current !== current) stream?.close();
++        else {
++          current.close = () => { stream?.close(); void context.close(); };
++          current.say = stream?.say;
++          current.attachMicrophone = stream?.attachMicrophone;
++        }
+         return;
+       }
+       const peer = new RTCPeerConnection({ iceServers: [] });
+@@ -885,6 +942,8 @@ function AvatarLive() {
+         if (channel.readyState === 'open') channel.send('close');
+         peer.close();
+       };
++      current.say = text => { if (channel.readyState === 'open') channel.send(JSON.stringify({ say: text })); };
++      if (opening !== null) channel.onopen = () => current.say?.(opening);
+       const incoming = new MediaStream();
+       peer.ontrack = (event) => {
+         incoming.addTrack(event.track);
+@@ -902,7 +961,8 @@ function AvatarLive() {
+         }
+       };
+       channel.onmessage = (message) => { if (connection.current === current) onEvent(JSON.parse(message.data)); };
+-      for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone);
++      if (microphone) for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone);
++      else peer.addTransceiver('audio', { direction: 'recvonly' });
+       peer.addTransceiver('video', { direction: 'recvonly' });
+       await peer.setLocalDescription(await peer.createOffer());
+       await waitForIce(peer);
+@@ -926,7 +986,7 @@ function AvatarLive() {
+   const ready = status?.phase === 'ready';
+   const canConnect = ready && !status.busy && !connecting && !connected && !applying;
+   const chipState = !status || status.phase === 'error' || error ? 'error' : connected ? 'live' : ready ? 'idle' : 'busy';
+-  const micLabel = !connected ? t.micDisconnected : muted ? t.micMuted : micReceiving ? t.micReady : t.micWaiting;
++  const micLabel = !connected ? t.micDisconnected : !micAttached ? t.micOff : muted ? t.micMuted : micReceiving ? t.micReady : t.micWaiting;
+   const replyLabel = stage === 'endpoint' || stage === 'reacting'
+     ? t.replyGenerating : stage === 'listening' ? t.replyListening : stage === 'intro' ? t.replyIntro : t.replyIdle;
+   const sizes = status?.sizes || [];
+@@ -960,6 +1020,9 @@ function AvatarLive() {
+         <button type="button" aria-pressed={uiLang === 'zh'} onClick={() => changeUiLang('zh')}>中文</button>
+         <button type="button" aria-pressed={uiLang === 'en'} onClick={() => changeUiLang('en')}>EN</button>
+       </div>
++      {appMode === 'avatar' && <button type="button" className="btn btn-quiet" onClick={() => setSettingsOpen(true)}>
++        <Settings size={14} />{t.settings}
++      </button>}
+       {appMode === 'avatar' ? (
+         <span className="chip" data-state={chipState}>{label}</span>
+       ) : appMode === 'tryon' ? (
+@@ -1083,20 +1146,30 @@ function AvatarLive() {
+ 
+           <div className="row" style={{ marginTop: 8 }}>
+             {connected ? <>
+-              <button className="btn btn-primary" onClick={() => {
+-                for (const track of connection.current?.microphone.getAudioTracks() || []) track.enabled = muted;
++              {micAttached ? <button className="btn btn-primary" onClick={() => {
++                for (const track of connection.current?.microphone?.getAudioTracks() || []) track.enabled = muted;
+                 setMuted(!muted);
+               }}>{muted ? <MicOff size={15} /> : <Mic size={15} />}{muted ? t.unmute : t.mute}</button>
++                : connection.current?.attachMicrophone && <button className="btn btn-quiet" onClick={() => void turnOnMicrophone()}>
++                  <Mic size={15} />{t.micOn}
++                </button>}
+               <button className="btn btn-quiet" onClick={stop}><Square size={13} />{t.stop}</button>
+             </> : <button className="btn btn-primary btn-wide" onClick={() => void connect()} disabled={!canConnect}>
+               <Mic size={15} />{connecting ? t.connectingBtn : t.startDialog}
+             </button>}
+           </div>
++          <form className="model-row" style={{ marginTop: 8 }} onSubmit={event => { event.preventDefault(); sendMessage(); }}>
++            <input type="text" value={message} maxLength={2000} placeholder={t.typeHere} aria-label={t.typeHere}
++              onChange={event => setMessage(event.target.value)} />
++            <button type="submit" className="btn btn-primary" disabled={!message.trim() || !(connected || canConnect)}>
++              <SendHorizontal size={14} />{t.send}
++            </button>
++          </form>
+           {(error || status?.error) && <p className="live-note error" role="alert">{error || status?.error}</p>}
+           {dialogueWarning && <p className="live-note error" role="status">{dialogueWarning}</p>}
+           <div className="live-dialog" aria-live="polite" style={{ marginTop: 8 }}>
+             <div><span>{t.you}</span><p className={transcript ? undefined : 'placeholder'}>{transcript || (stage === 'unrecognized' ? t.stages.unrecognized : micLabel)}</p></div>
+-            <div><span>{t.avatarName}</span><p className={reply ? undefined : 'placeholder'}>{reply || replyLabel}</p></div>
++            <div><span>{status?.avatar_name}</span><p className={reply ? undefined : 'placeholder'}>{reply || replyLabel}</p></div>
+           </div>
+         </section>
+       </div>
+@@ -1135,6 +1208,10 @@ function AvatarLive() {
+       </div>
+     </div>}
+ 
++    {settingsOpen && <SettingsPanel uiLang={uiLang} videoEngine={activeVideoEngine}
++      onInterrupt={stop} onPhase={next => setStatus(current => current ? { ...current, phase: next } : current)}
++      onClose={() => setSettingsOpen(false)} />}
++
+     {cloneOpen && <div className="sheet-backdrop" role="dialog" aria-modal="true" aria-label={t.cloneModalTitle}
+       onClick={event => { if (event.target === event.currentTarget && !cloning && !savingClone) { stopCloneRecording(); setCloneOpen(false); } }}>
+       <div className="sheet">
+diff --git a/apps/web/src/settings-panel.tsx b/apps/web/src/settings-panel.tsx
+new file mode 100644
+index 0000000..752fccf
+--- /dev/null
++++ b/apps/web/src/settings-panel.tsx
+@@ -0,0 +1,186 @@
++import { useEffect, useState } from 'react';
++import { X } from 'lucide-react';
++
++const endpoint = '/api/avatar-live/settings';
++
++type Value = number | string | string[];
++type Description = {
++  values: Record<string, Value>; started_with: Record<string, Value>; manifest: string;
++  numbers: Record<string, { min: number; max: number; step: number }>;
++  choices: Record<string, string[]>; lengths: Record<string, number>;
++  h3_decoders: string[]; speech: string[]; engine: Record<string, string[]>;
++};
++
++const sections: { title: 'who' | 'talk' | 'picture' | 'motion' | 'lines'; keys: string[] }[] = [
++  { title: 'who', keys: ['name', 'greeting', 'personality'] },
++  { title: 'talk', keys: ['endpoint_silence_seconds', 'reply_max_sentences', 'reply_max_chars', 'reply_max_tokens'] },
++  { title: 'picture', keys: ['video_bitrate_kbps', 'video_preset', 'h3_decoder'] },
++  { title: 'motion', keys: ['motion_h3_speaking', 'motion_h3_idle', 'motion_s3'] },
++  { title: 'lines', keys: ['lines_thinking', 'lines_fallback', 'lines_capabilities', 'lines_who', 'lines_hello', 'lines_thanks'] },
++];
++const oneLine = ['name', 'greeting'];
++
++const copy = {
++  en: {
++    title: 'Settings', close: 'Close', loading: 'Loading…', failed: 'Could not save',
++    note: 'Kept until the server restarts. To keep them for good, copy the changes into the manifest.',
++    who: 'Who she is', talk: 'Conversation', picture: 'Picture', motion: 'Motion', lines: 'Fixed lines',
++    save: 'Save', saving: 'Saving…', saved: 'Saved.', undo: 'Back to manifest values',
++    copy: 'Copy changes for the manifest', copied: 'Copied.', unchanged: 'Nothing differs from the manifest.',
++    missing: 'not downloaded', restart: 'Saving ends the conversation and restarts the engine.',
++    rerender: 'Saving ends the conversation and re-renders her fixed lines.',
++    labels: {
++      name: 'Name', greeting: 'Greeting ({name} is replaced)', personality: 'Personality (system prompt)',
++      endpoint_silence_seconds: 'Silence that ends your turn (s)', reply_max_sentences: 'Sentences per reply',
++      reply_max_chars: 'Characters per reply', reply_max_tokens: 'LLM tokens per reply',
++      video_bitrate_kbps: 'Video bitrate (kbps), next conversation', video_preset: 'Encoder preset, next conversation',
++      h3_decoder: 'H3 decoder', motion_h3_speaking: 'H3 while speaking', motion_h3_idle: 'H3 while idle',
++      motion_s3: 'Vidu S3', lines_thinking: 'While thinking (one per line)', lines_fallback: 'LLM unreachable',
++      lines_capabilities: 'What can you do?', lines_who: 'Who are you?', lines_hello: 'Hello', lines_thanks: 'Thanks',
++    } as Record<string, string>,
++  },
++  zh: {
++    title: '设置', close: '关闭', loading: '正在加载…', failed: '保存失败',
++    note: '服务重启前有效。如需长期保留，请把改动复制到部署清单。',
++    who: '人物', talk: '对话', picture: '画面', motion: '动作', lines: '固定台词',
++    save: '保存', saving: '正在保存…', saved: '已保存。', undo: '恢复清单中的值',
++    copy: '复制改动（清单格式）', copied: '已复制。', unchanged: '与清单一致，没有改动。',
++    missing: '未下载', restart: '保存会结束当前对话并重启引擎。',
++    rerender: '保存会结束当前对话并重新生成固定台词。',
++    labels: {
++      name: '名字', greeting: '开场白（{name} 会被替换）', personality: '人设（系统提示词）',
++      endpoint_silence_seconds: '判定说完的静音时长（秒）', reply_max_sentences: '每次回复句数',
++      reply_max_chars: '每次回复字符数', reply_max_tokens: '每次回复 token 数',
++      video_bitrate_kbps: '视频码率（kbps），下次对话生效', video_preset: '编码预设，下次对话生效',
++      h3_decoder: 'H3 解码器', motion_h3_speaking: 'H3 说话时', motion_h3_idle: 'H3 待机时',
++      motion_s3: 'Vidu S3', lines_thinking: '思考时（每行一句）', lines_fallback: 'LLM 无法访问时',
++      lines_capabilities: '你能做什么？', lines_who: '你是谁？', lines_hello: '问好', lines_thanks: '感谢',
++    } as Record<string, string>,
++  },
++};
++
++const shown = (value: Value) => Array.isArray(value) ? value.join('\n') : String(value);
++
++export function SettingsPanel({ uiLang, videoEngine, onInterrupt, onPhase, onClose }: {
++  uiLang: 'zh' | 'en'; videoEngine: string; onInterrupt: () => void; onPhase: (phase: string) => void; onClose: () => void;
++}) {
++  const t = copy[uiLang];
++  const [info, setInfo] = useState<Description | null>(null);
++  const [draft, setDraft] = useState<Record<string, string>>({});
++  const [saving, setSaving] = useState(false);
++  const [note, setNote] = useState<{ text: string; failed: boolean } | null>(null);
++
++  function adopt(next: Description) {
++    setInfo(next);
++    setDraft(Object.fromEntries(Object.entries(next.values).map(([key, value]) => [key, shown(value)])));
++  }
++
++  useEffect(() => {
++    let active = true;
++    fetch(endpoint, { cache: 'no-store' })
++      .then(async response => {
++        if (!response.ok) throw new Error(await response.text());
++        const next: Description = await response.json();
++        if (active) adopt(next);
++      })
++      .catch(failure => { if (active) setNote({ failed: true, text: String(failure.message || failure) }); });
++    return () => { active = false; };
++  }, []);
++
++  const changed = info ? Object.keys(info.values).filter(key => draft[key] !== shown(info.values[key])) : [];
++  // The fixed lines may contain {name}, so a new name renders them again.
++  const usesName = info ? info.speech.some(key => (draft[key] || '').includes('{name}')) : false;
++  const restarts = info ? changed.some(key => (info.engine[videoEngine] || []).includes(key)) : false;
++  const rerenders = info ? changed.some(key => info.speech.includes(key) || (key === 'name' && usesName)) : false;
++
++  async function save() {
++    if (!info) return;
++    setSaving(true);
++    setNote(null);
++    if (restarts || rerenders) onInterrupt();
++    try {
++      const body = Object.fromEntries(changed.map(key => [key, Array.isArray(info.values[key])
++        ? draft[key].split('\n').filter(line => line.trim()) : draft[key]]));
++      const response = await fetch(endpoint, {
++        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
++      });
++      if (!response.ok) throw new Error(await response.text());
++      const next: Description & { phase: string } = await response.json();
++      adopt(next);
++      onPhase(next.phase);
++      setNote({ failed: false, text: t.saved });
++    } catch (failure) {
++      setNote({ failed: true, text: `${t.failed}: ${failure instanceof Error ? failure.message : failure}` });
++    } finally {
++      setSaving(false);
++    }
++  }
++
++  async function copyManifest() {
++    if (!info) return;
++    try {
++      if (info.manifest) await navigator.clipboard.writeText(`${info.manifest}\n`);
++      setNote({ failed: false, text: info.manifest ? t.copied : t.unchanged });
++    } catch (failure) {
++      setNote({ failed: true, text: String(failure) });
++    }
++  }
++
++  function control(key: string, about: Description) {
++    const change = (value: string) => { setDraft(current => ({ ...current, [key]: value })); setNote(null); };
++    const value = draft[key] ?? '';
++    if (about.numbers[key]) {
++      const { min, max, step } = about.numbers[key];
++      return <input type="number" min={min} max={max} step={step} value={value} onChange={event => change(event.target.value)} />;
++    }
++    if (about.choices[key]) {
++      return <select value={value} onChange={event => change(event.target.value)}>
++        {about.choices[key].map(option => {
++          const missing = key === 'h3_decoder' && !about.h3_decoders.includes(option);
++          return <option key={option} value={option} disabled={missing}>{missing ? `${option} (${t.missing})` : option}</option>;
++        })}
++      </select>;
++    }
++    if (oneLine.includes(key) || (key.startsWith('lines_') && !Array.isArray(about.values[key]))) {
++      return <input type="text" value={value} maxLength={about.lengths[key]} onChange={event => change(event.target.value)} />;
++    }
++    return <textarea rows={key === 'personality' ? 8 : key === 'lines_thinking' ? 2 : 5} value={value}
++      maxLength={Array.isArray(about.values[key]) ? undefined : about.lengths[key]} onChange={event => change(event.target.value)} />;
++  }
++
++  return <div className="sheet-backdrop" role="dialog" aria-modal="true" aria-label={t.title}
++    onClick={event => { if (event.target === event.currentTarget && !saving && !changed.length) onClose(); }}>
++    <div className="sheet settings-sheet">
++      <header>
++        <h2>{t.title}</h2>
++        <button className="icon-btn" aria-label={t.close} disabled={saving} onClick={onClose}><X size={16} /></button>
++      </header>
++      <div>
++        {!info ? <p>{note ? '' : t.loading}</p> : sections.map(section => (
++          <section className="card" key={section.title}>
++            <h2>{t[section.title]}</h2>
++            <fieldset disabled={saving}>
++              {section.keys.map(key => <label className="field" key={key}><span>{t.labels[key]}</span>{control(key, info)}</label>)}
++            </fieldset>
++          </section>
++        ))}
++      </div>
++      <footer>
++        {(restarts || rerenders) && <p className="live-note">{restarts ? t.restart : t.rerender}</p>}
++        {note && <p role="status" className={note.failed ? 'live-note error' : 'live-note ok'}>{note.text}</p>}
++        <div className="row">
++          <button type="button" className="btn btn-primary" disabled={!changed.length || saving} onClick={() => void save()}>
++            {saving ? t.saving : t.save}
++          </button>
++          <button type="button" className="btn btn-quiet" disabled={!info || saving}
++            onClick={() => { if (info) setDraft(Object.fromEntries(Object.entries(info.started_with).map(([key, value]) => [key, shown(value)]))); setNote(null); }}>
++            {t.undo}
++          </button>
++          <button type="button" className="btn btn-quiet" disabled={!info || saving || changed.length > 0}
++            onClick={() => void copyManifest()}>{t.copy}</button>
++        </div>
++        <p className="live-note">{t.note}</p>
++      </footer>
++    </div>
++  </div>;
++}
+diff --git a/apps/web/src/styles/avatar-live.css b/apps/web/src/styles/avatar-live.css
+index f3877c3..18da18c 100644
+--- a/apps/web/src/styles/avatar-live.css
++++ b/apps/web/src/styles/avatar-live.css
+@@ -74,10 +74,10 @@ button, select, input, textarea { font: inherit; color: inherit; }
+ .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--lc-space-xs); }
+ .model-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+ 
+-select, input[type='url'], input[type='text'], input[type='password'] {
++select, textarea, input[type='url'], input[type='text'], input[type='number'], input[type='password'] {
+   background: var(--lc-surface); color: var(--lc-text);
+   border: 1px solid var(--lc-stroke-strong); border-radius: var(--lc-radius-sm);
+-  padding: 5px 8px; min-width: 0; width: 100%;
++  padding: 5px 8px; min-width: 0; width: 100%; box-sizing: border-box;
+   transition: border-color var(--lc-motion-quick);
+ }
+ select:hover:enabled, input:hover:enabled { border-color: var(--lc-accent-stroke); }
+@@ -152,6 +152,12 @@ details.live-log > summary .headline { margin-left: auto; color: var(--lc-text-s
+ .live-metrics dt { color: var(--lc-text-secondary); font: var(--lc-font-caption); }
+ .live-metrics dd { margin: 0; font: var(--lc-font-mono-caption); font-variant-numeric: tabular-nums; }
+ 
++/* ---- Settings ---- */
++.sheet.settings-sheet { width: min(620px, 100%); }
++.settings-sheet textarea { resize: vertical; font: var(--lc-font-body); }
++.settings-sheet > footer { padding: 10px 14px 12px; border-top: 1px solid var(--lc-stroke); background: var(--lc-sidebar); }
++.settings-sheet > footer .row { margin-top: 6px; }
++
+ /* ---- Models modal ---- */
+ .sheet-backdrop {
+   position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 0.36);
+diff --git a/engines/nvidia/h3/scripts/h3_live_worker.py b/engines/nvidia/h3/scripts/h3_live_worker.py
+index fbbfcc6..17acaaf 100755
+--- a/engines/nvidia/h3/scripts/h3_live_worker.py
++++ b/engines/nvidia/h3/scripts/h3_live_worker.py
+@@ -319,6 +319,8 @@ def main() -> None:
+     # Default to native SenseNova-Realita 4-step Renoise + FAST8 VAE (auto-uses calibrated SM120 SVDQuant-r32 NVFP4 when available)
+     ap.add_argument("--h3-variant", default="nvfp4-auto")
+     ap.add_argument("--h3-vae", choices=("fast8", "sol24", "full", "auto"), default="fast8")
++    ap.add_argument("--h3-speaking-prompt", default=OFFICIAL_REFA2V_MOTION_PROMPT)
++    ap.add_argument("--h3-idle-prompt", default=OFFICIAL_IDLE_MOTION_PROMPT)
+     ap.add_argument("--h3-lora", default=None)
+     ap.add_argument("--h3-steps", type=int, default=4)
+     ap.add_argument("--h3-schedule", default="euler")
+@@ -377,8 +379,8 @@ def main() -> None:
+     base_prompt = OFFICIAL_REFA2V_GLOBAL_PROMPT
+     if width > height:
+         base_prompt = base_prompt.replace("vertical close-up", "horizontal close-up")
+-    motion_prompt = OFFICIAL_REFA2V_MOTION_PROMPT
+-    idle_motion_prompt = OFFICIAL_IDLE_MOTION_PROMPT
++    motion_prompt = args.h3_speaking_prompt
++    idle_motion_prompt = args.h3_idle_prompt
+     if width > height:
+         motion_prompt = motion_prompt.replace("vertical close-up", "horizontal close-up")
+         idle_motion_prompt = idle_motion_prompt.replace("vertical close-up", "horizontal close-up")
+@@ -469,7 +471,6 @@ def main() -> None:
+             {
+                 "image": sha256_file(args.image.resolve()),
+                 "prompt": base_prompt,
+-                "motion": motion_prompt,
+                 "dit": str(bundle.dit),
+                 "lora": str(bundle.lora) if bundle.lora else "",
+                 "steps": steps,
+@@ -478,11 +479,10 @@ def main() -> None:
+             sort_keys=True,
+         ).encode()
+     ).hexdigest()[:16]
+-    base_request["session_cache_key"] = session_key
+ 
+     log(
+         f"Starting {daemon_bin.name}: DiT={bundle.dit.name} ({math_mode}, {steps}-step {schedule}/{sampler}, "
+-        f"vae={'FAST8' if use_vae else 'DWD'}, attn={args.h3_attention}), {width}x{height} -> {out_w}x{out_h}"
++        f"vae={bundle.video_vae.name if use_vae else 'DWD'}, attn={args.h3_attention}), {width}x{height} -> {out_w}x{out_h}"
+     )
+     daemon = subprocess.Popen(
+         [str(daemon_bin), "--daemon"],
+@@ -563,6 +563,9 @@ def main() -> None:
+             turn_req["source_audio_pcm"] = str(pcm_file)
+             active_motion = idle_motion_prompt if quiet else motion_prompt
+             turn_req["motion_prompt"] = active_motion
++            # The daemon caches the encoded motion prompt under this key. With one key for both
++            # prompts, replies reuse the idle one, because the idle clip is always rendered first.
++            turn_req["session_cache_key"] = hashlib.sha256(f"{session_key}\n{active_motion}".encode()).hexdigest()[:16]
+             turn_req["motion_tokens"] = tok.encode(active_motion, add_special_tokens=False).ids
+ 
+             daemon.stdin.write((json.dumps({"cmd": "run_request", "request": turn_req}) + "\n").encode("utf-8"))

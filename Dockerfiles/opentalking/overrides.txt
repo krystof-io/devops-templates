@@ -1,0 +1,5 @@
+# One provider for each import name: mediapipe's OpenCV build for `cv2`, and the
+# GPU build for `onnxruntime`. Two of either in one environment overwrite each other.
+opencv-python ; sys_platform == 'never'
+opencv-python-headless ; sys_platform == 'never'
+onnxruntime ; sys_platform == 'never'

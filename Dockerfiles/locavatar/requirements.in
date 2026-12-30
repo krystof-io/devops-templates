@@ -1,0 +1,14 @@
+# LocAvatar's runtime at the versions upstream verified on Blackwell
+# (docs/LINUX_NVIDIA.md, "Verified RTX 5090 runtime"), plus what its scripts import.
+torch==2.8.0+cu128
+aiohttp==3.14.5
+aiortc==1.15.0
+av==17.1.0
+numpy==2.2.6
+onnxruntime-gpu==1.23.2
+sentencepiece==0.2.1
+PyYAML==6.0.3
+# The version engines/nvidia/vidu-s3 names for its Python tokenizer option.
+tokenizers==0.22.2
+# Portrait preparation for the H3 engine.
+pillow
