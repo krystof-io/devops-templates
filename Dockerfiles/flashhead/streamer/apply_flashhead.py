@@ -8,7 +8,7 @@
   localrtc/worklet.py               leave out cut frames; silence on interruption
   local_stream_cli.py               portraits from avatars/<name>/neutral.png; sessions end when
                                     nothing happens; their longest time comes from Kubernetes
-  local_stream_ui.html, kio_avatar_settings.py
+  local_stream_ui.html, kio_avatar_settings.py, kio_avatar_mode.py
                                     the Tune panel with FlashHead's settings (flash_tuning.py)
   conversation_engines/local_engine.py  speech from the microphone counts as activity
   kio_required_env.py               this deployment's list of required settings
@@ -110,9 +110,9 @@ patch(S + "local_stream_ui.html",
        "    .kio-tune-head .kio-grow { flex: 0 0 100%; order: 1; height: 1.4em; line-height: 1.4em; overflow: hidden;\n"
        "      white-space: nowrap; text-overflow: ellipsis; color: #9a9; font-size: 12px; }\n"
        "    #kio-tune { scrollbar-gutter: stable; overflow-anchor: none; }\n"),
-      # No poses here, so choosing a mode must not hide the other settings.
-      ("            poseModes = m.pose_modes || []; heldMode", "            poseModes = []; heldMode"),
-      (""" + ((m.pose_modes || []).indexOf(name) >= 0 ? "" : " (no pose)"); sel""", "; sel"),
+      # One setting applies to every pose here; AVTR-1 has two.
+      ("its own settings, and the two that apply to every pose.", "its own settings, and the strength of all poses."),
+      ("(The two \u201cAll poses\u201d settings are left as they are.)", "(The strength of all poses is left as it is.)"),
       ("""              } else {
                 c.text = document.createElement(f.kind === "longtext" ? "textarea" : "input");
 """, """              } else if (f.key === "face.background" && backgrounds.length) {
@@ -140,12 +140,14 @@ patch("kio_avatar_settings.py",
       ('_LEGACY = {"eye_gain": "gain.eyelids"}', "_LEGACY: dict[str, str] = {}"))
 import flash_tuning  # noqa: E402 - copied next to this file by the Dockerfile
 
+patch("kio_avatar_mode.py",
+      ('POSE_MODES = ("thinking", "tool", "listening", "waiting", "compacting")', f"POSE_MODES = {flash_tuning.STATES!r}"))
 patch("kio_required_env.py",
       ('    "KIO_IDLE_TIMEOUT": (_INT, "seconds without activity before a session is ended"),\n',
        '    "KIO_IDLE_TIMEOUT": (_INT, "seconds without anyone connected before a session is ended"),\n'
        '    "KIO_QUIET_TIMEOUT": (_FLOAT, "seconds in which nothing happens before a session is ended; 0 = never"),\n'
        '    "KIO_MAX_SESSION": (_INT, "longest time a session may last, in seconds"),\n'
-       + "".join(f'    "{name}": (_FLOAT, "starting value of a Tune panel setting: tune.yaml"),\n' for name in flash_tuning.KEYS.values())),
+       + "".join(f'    "{name}": (_FLOAT, "starting value of a Tune panel setting: tune.yaml"),\n' for name in (flash_tuning.KEYS | flash_tuning.POSE_KEYS).values())),
       ('    "RENDERER_PORT": (_INT, "port of the renderer API inside the pod (bound to 127.0.0.1)"),\n'
        '    "PIXI_FROZEN": (_STR, \'"true" so pixi never re-solves the locked environments\'),\n',
        '    "RENDERERS__RENDERERS__AVTRN_1__MODE": (_STR, \'"single": one face service\'),\n'

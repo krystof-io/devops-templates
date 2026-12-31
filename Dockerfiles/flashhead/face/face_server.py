@@ -26,6 +26,8 @@ FlashHead draws the background too, and it moves with her. With CUTOUT=1 she is 
 every frame and laid over a background that keeps still. `background` names it:
 BACKGROUNDS_DIR/<name>.png, or "portrait" for the one in her own neutral picture, with the
 place where she stands filled in. An unknown name also gives "portrait".
+The cutout can take lace, loose hair or a helmet's plume for background. Where a picture has
+transparency of its own, `detail` puts back what that says is hers (Guide).
 
 `look` is how she moves and looks, every value in LOOK below. It and `background` can change
 with every piece.
@@ -61,9 +63,11 @@ LOOK = {
     "breath_seconds": (4, 2, 20),     # one breath, in and out
     "sway": (0, 0, 10),               # how far her head tilts to each side, in degrees
     "sway_speed": (1, 0.1, 5),
+    "tilt": (0, -15, 15),             # her head leans to one side and stays there, in degrees
     "speech": (1, 0, 3),              # how strongly her voice moves her mouth and face
     # The rest needs CUTOUT=1.
     "size": (1, 0.3, 1),              # drawn smaller, about the middle of the bottom edge
+    "closer": (1, 1, 1.3),            # drawn larger, about her face, on top of `size`
     "side": (0, -0.5, 0.5),           # moved to the right, by this share of the picture
     "background_blur": (0, 0, 40),    # pixels
     "background_brightness": (1, 0, 3),
@@ -71,8 +75,11 @@ LOOK = {
     "warmth": (0, -1, 1),
     "saturation": (1, 0, 3),
     "edge": (0, 0, 8),                # pixels taken off her outline
+    "detail": (0, 0, 1),              # how much of what only her picture's transparency shows is put back
 }
 AS_MADE = {name: value[0] for name, value in LOOK.items()}
+# These change gradually, by at most this much in a second: she moves, and does not jump.
+GRADUAL = {"breath_depth": 4, "sway": 3, "tilt": 4, "closer": 0.04}
 
 
 def read_look(text):
@@ -100,11 +107,25 @@ def middle_square(path, side):
     if pixels is None:
         raise ValueError(f"cannot read {path}")
     h, w = pixels.shape[:2]
-    s = min(h, w)
-    pixels = pixels[(h - s) // 2:(h + s) // 2, (w - s) // 2:(w + s) // 2]
     if h != w:
         log.warning("%s is %dx%d, not square: using its middle", path, w, h)
-    return np.ascontiguousarray(cv2.resize(pixels, (side, side), interpolation=cv2.INTER_AREA)[..., ::-1])
+    return np.ascontiguousarray(resized_middle(pixels, side)[..., ::-1])
+
+
+def resized_middle(pixels, side):
+    h, w = pixels.shape[:2]
+    s = min(h, w)
+    pixels = pixels[(h - s) // 2:(h + s) // 2, (w - s) // 2:(w + s) // 2]
+    return cv2.resize(pixels, (side, side), interpolation=cv2.INTER_AREA)
+
+
+def transparency(path, side):
+    """The same square of the picture's own transparency: 1 = her, 0 = not. None if it says nothing."""
+    pixels = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if pixels is None or pixels.ndim != 3 or pixels.shape[2] != 4:
+        return None
+    own = resized_middle(pixels[..., 3], side).astype(np.float32) / np.iinfo(pixels.dtype).max
+    return own if 0.02 < (own > 0.5).mean() < 0.98 else None
 
 
 def fill(pixels, known):
@@ -155,8 +176,8 @@ class Cutout:
         known = 1 - cv2.dilate(person, np.ones((7, 7), np.uint8)).astype(np.float32)
         return fill(rgb.astype(np.float32), known).clip(0, 255).astype(np.uint8)
 
-    def dress(self, person, alpha, look):
-        """Her colours, outline, size and place."""
+    def dress(self, person, alpha, look, closer, middle):
+        """Her colours, outline, size and place. closer: one for each frame. middle: of her face, -1 to 1."""
         F = self.torch.nn.functional
         if look["saturation"] != 1:
             grey = (person * person.new_tensor([0.299, 0.587, 0.114])[:, None, None]).sum(1, keepdim=True)
@@ -169,37 +190,162 @@ class Cutout:
             whole, part = int(look["edge"]), look["edge"] % 1
             inner = [-F.max_pool2d(-alpha, 2 * n + 1, 1, n) for n in (whole, whole + 1)]
             alpha = inner[0] * (1 - part) + inner[1] * part
-        if look["size"] != 1 or look["side"]:
-            s = look["size"]
-            place = person.new_tensor([[1 / s, 0, -2 * look["side"] / s], [0, 1 / s, 1 - 1 / s]]).float()
-            grid = F.affine_grid(place.expand(len(person), 2, 3), list(person.shape), align_corners=False).to(person.dtype)
+        if look["size"] != 1 or look["side"] or max(closer) != 1:
+            s, right, down = look["size"], 2 * look["side"], 1 - look["size"]
+            x, y = s * middle[0] + right, s * middle[1] + down  # where her face is drawn; that point stays
+            place = self.torch.tensor([[[1 / (s * c), 0, (x - x / c - right) / s], [0, 1 / (s * c), (y - y / c - down) / s]]
+                                       for c in closer], device=person.device)
+            grid = F.affine_grid(place, list(person.shape), align_corners=False).to(person.dtype)
             person = F.grid_sample(person, grid, padding_mode="border", align_corners=False)
             alpha = F.grid_sample(alpha, grid, padding_mode="zeros", align_corners=False)
         return person, alpha
 
-    def lay_over(self, frames, background, keep, piece, look):
-        """frames: 3xNxHxW, 0 to 1. keep: frames shown of the piece before this one."""
+    def lay_over(self, frames, background, keep, piece, look, closer, middle, hers=None):
+        """frames: 3xNxHxW, 0 to 1. keep: frames shown of the piece before this one.
+        hers: Nx1xHxW, what is certainly her, or None."""
         memory = self.memory[-1] if keep >= piece else self.memory[min(keep // self.STEP, len(self.memory) - 1)]
         self.memory, out = [memory], []
         with self.torch.no_grad():
-            for part in frames.half().permute(1, 0, 2, 3)[None].split(self.STEP, dim=1):
+            for n, part in enumerate(frames.half().permute(1, 0, 2, 3)[None].split(self.STEP, dim=1)):
                 person, alpha, *memory = self.net(part, *memory)
                 self.memory.append(memory)
-                person, alpha = self.dress(person[0], alpha[0], look)
+                person, alpha = person[0], alpha[0]
+                if hers is not None:
+                    more = self.torch.maximum(alpha, hers[n * self.STEP:][:self.STEP])
+                    # What is put back has the colours of the frame: the network only knows those of what it found.
+                    person = (person * alpha + part[0] * (more - alpha)) / more.clamp(min=1e-3)
+                    alpha = more
+                person, alpha = self.dress(person, alpha, look, closer[n * self.STEP:][:self.STEP], middle)
                 out.append(person * alpha + background * (1 - alpha))
         return self.torch.cat(out).permute(1, 0, 2, 3)
+
+
+class Guide:
+    """Where the transparency of an avatar's pictures says she is, in each frame.
+
+    Her shoulders go where `Picture.posed` puts them. Her head does more than it is asked to, so
+    it is looked for in every sixth frame. Near the outline only what differs from the picture's
+    background counts, so that a small error does not show a rim of it.
+    """
+
+    SMALL = 128  # side of the pictures her head is looked for in
+    EVERY = 6
+    RIM = 6  # pixels
+    CLOSER = 0.02  # how much more a frame is to be like the new picture than the old, before that one is trusted
+
+    def __init__(self, torch, device):
+        self.torch, self.device = torch, device
+        self.forget()
+
+    def forget(self):
+        self.picture, self.places = None, []  # of the last piece: where her head was in each frame
+        # The picture she comes from, the frames since, and the one from which she has arrived.
+        self.left, self.left_places, self.since, self.arrived = None, [], 0, None
+
+    def look_for(self, picture, frame, guess):
+        """Where each point of the frame is in the picture, for her head, and how alike they are.
+        guess: the same place, 2x3, in pixels."""
+        ratio = picture.pixels.shape[0] / self.SMALL
+        start = guess.astype(np.float32).copy()
+        start[:, 2] /= ratio
+        try:
+            alike, found = cv2.findTransformECC(frame, picture.small, start, cv2.MOTION_EUCLIDEAN,
+                                                (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 1e-4),
+                                                picture.small_head, 3)
+        except cv2.error:  # nothing alike
+            return guess, 0
+        found[:, 2] *= ratio
+        centre = np.array([*picture.face_centre, 1], np.float32)
+        far = np.abs(found @ centre - guess @ centre).max() > 0.15 * picture.size
+        return (guess, 0) if far or abs(found[1, 0] - guess[1, 0]) > 0.15 else (found, alike)
+
+    def follow(self, picture, frames, poses, before):
+        """What is hers in the frames by one picture, Nx1xHxW, where her head was in each,
+        and how like the picture every sixth is."""
+        torch, F = self.torch, self.torch.nn.functional
+        count = frames.shape[0]
+        head, torso, own, inner, backdrop = picture.on(torch, self.device, self.RIM)
+        places, likeness = [np.float32([[1, 0, 0], [0, 1, 0]])] * count, []
+        if picture.moves:
+            at = list(range(self.EVERY - 1, count, self.EVERY))
+            small = F.interpolate(frames[at].float(), (self.SMALL, self.SMALL), mode="area")
+            small = (small * small.new_tensor([0.299, 0.587, 0.114])[:, None, None]).sum(1).cpu().numpy()
+            known = [] if before is None else [(-1, before)]
+            for k, frame in zip(at, small):
+                asked = picture.turned(poses[k][1])
+                # From where she was, turned by as much as she was asked to turn since.
+                guess = asked if not known else known[-1][1] + asked - picture.turned(poses[max(known[-1][0], 0)][1])
+                place, alike = self.look_for(picture, frame, guess)
+                known.append((k, place))
+                likeness.append(alike)
+            ks, ms = [k for k, _ in known], np.stack([m for _, m in known]).reshape(len(known), 6)
+            places = list(np.stack([np.interp(range(count), ks, m) for m in ms.T], 1).reshape(count, 2, 3).astype(np.float32))
+        side = own.shape[-1]
+        y, x = torch.meshgrid(*[torch.arange(side, device=self.device, dtype=torch.float32)] * 2, indexing="ij")
+        m = torch.from_numpy(np.stack(places)).to(self.device)[:, :, :, None, None]
+        rise = torch.tensor([p[0] for p in poses], device=self.device, dtype=torch.float32)[:, None, None]
+        to_x = x + head * (m[:, 0, 0] * x + m[:, 0, 1] * y + m[:, 0, 2] - x)
+        to_y = y + head * (m[:, 1, 0] * x + m[:, 1, 1] * y + m[:, 1, 2] - y) + rise * picture.size * torso
+        grid = (torch.stack([to_x, to_y], -1) * 2 + 1) / side - 1
+        own, inner = F.grid_sample(torch.cat([own, inner], 1).expand(count, -1, -1, -1), grid,
+                                   padding_mode="border", align_corners=False).split(1, dim=1)
+        differs = (frames.float() - backdrop).abs().amax(1, keepdim=True)
+        differs = F.avg_pool2d(differs, 5, 1, 2, count_include_pad=False)  # or single pixels show
+        differs = ((differs - 0.04) / 0.08).clamp(0, 1)
+        return torch.maximum(torch.minimum(own, inner), own * differs), places, likeness
+
+    def trace(self, picture, frames, poses, places, keep):
+        if picture.own is None:
+            return None, [], []
+        return self.follow(picture, frames, poses, places[keep - 1] if places and keep else None)
+
+    def hers(self, picture, frames, poses, keep):
+        """frames: Nx3xHxW, 0 to 1. poses: rise and tilt asked for in each. keep: frames shown of the last piece."""
+        count = frames.shape[0]
+        if picture is not self.picture:
+            self.left, self.left_places, self.since, self.arrived = self.picture, self.places, 0, None
+            self.places = []
+        elif self.left:
+            self.since += keep
+            if self.arrived is not None and self.arrived >= self.since:
+                self.arrived = None  # that was not shown
+            elif self.arrived is not None and self.since >= self.arrived + self.EVERY:
+                self.left = None
+        self.picture = picture
+        with self.torch.no_grad():
+            hers, self.places, new = self.trace(picture, frames, poses, self.places, keep)
+            if self.left:
+                old, self.left_places, before = self.trace(self.left, frames, poses, self.left_places, keep)
+                if old is None or hers is None:
+                    self.left = None if self.since >= 3 * count else self.left  # nothing to compare: long enough
+                    return None if self.left else hers
+                # FlashHead takes from half a second to two. Until she is there, only what is hers in both
+                # pictures counts; the rest of the old one goes first, and that of the new one comes last.
+                there = [a > b + self.CLOSER for a, b in zip(new, before)]
+                if self.arrived is None:
+                    self.arrived = next((self.since + (n + 1) * self.EVERY - 1 for n in range(1, len(there))
+                                         if there[n - 1] and there[n]), None)
+                at = self.since + self.torch.arange(count, device=self.device)[:, None, None, None]
+                both = self.torch.minimum(old, hers)
+                came = 0 if self.arrived is None else ((at - self.arrived) / self.EVERY).clamp(0, 1)
+                hers = both + (old - both) * (1 - at / self.EVERY).clamp(0, 1) + (hers - both) * came
+        return hers
 
 
 class Picture:
     """One picture of an avatar, and how its shoulders and head can move."""
 
-    def __init__(self, pixels, face):
-        """pixels: float32 HxWx3. face: x1, y1, x2, y2 in pixels, brow to chin, or None."""
+    def __init__(self, pixels, face, own=None):
+        """pixels: float32 HxWx3, -1 to 1. face: x1, y1, x2, y2 in pixels, brow to chin, or None.
+        own: its transparency, HxW, or None."""
         self.pixels = pixels
+        self.own, self.ready, self.size = own, None, 0
+        self.middle = 0, 0  # of her face, -1 to 1 from left to right and from top to bottom
         self.moves = face is not None
         if not self.moves:
             return
         x1, y1, x2, chin = face
+        self.middle = (x1 + x2) / pixels.shape[1] - 1, (y1 + chin) / pixels.shape[0] - 1
         self.size = size = chin - y1
         self.x, self.y = np.meshgrid(*(np.arange(n, dtype=np.float32) for n in pixels.shape[1::-1]))
         self.pivot = (x1 + x2) / 2, chin + 0.3 * size
@@ -208,6 +354,27 @@ class Picture:
         self.torso = (ramp(self.y, chin, chin + 0.5 * size) * (1 - ramp(self.y, chin + 1.5 * size, chin + 4.5 * size))
                       * (1 - ramp(aside, 1.8 * size, 2.8 * size)))
         self.head = (1 - ramp(self.y, chin, chin + 0.6 * size)) * (1 - ramp(aside, 0.8 * size, 1.8 * size))
+        self.face_centre = (x1 + x2) / 2, (y1 + chin) / 2
+        if own is not None:
+            small = (Guide.SMALL, Guide.SMALL)
+            self.small = cv2.resize((pixels @ np.float32([0.299, 0.587, 0.114]) + 1) / 2, small, interpolation=cv2.INTER_AREA)
+            self.small_head = (cv2.resize(own * self.head, small, interpolation=cv2.INTER_AREA) > 0.5).astype(np.uint8)
+
+    def turned(self, degrees):
+        """Where each point is taken from when the head is tilted: 2x3, in pixels."""
+        c, s, (x, y) = np.cos(np.deg2rad(degrees)), np.sin(np.deg2rad(degrees)), self.pivot
+        return np.float32([[c, s, x - c * x - s * y], [-s, c, y + s * x - c * y]])
+
+    def on(self, torch, device, rim):
+        """What Guide needs, on the GPU. Made when it is first asked for."""
+        if self.ready is None:
+            known = 1 - cv2.dilate((self.own > 0.02).astype(np.uint8), np.ones((7, 7), np.uint8)).astype(np.float32)
+            parts = [self.head, self.torso] if self.moves else [np.zeros_like(self.own)] * 2
+            parts += [self.own, cv2.erode(self.own, np.ones((2 * rim + 1,) * 2, np.uint8))]
+            self.ready = ([torch.from_numpy(part.astype(np.float32)).to(device)[None, None] for part in parts]
+                          + [torch.from_numpy(fill((self.pixels + 1) / 2, known)).to(device).permute(2, 0, 1)])
+            self.ready[:2] = [part[0] for part in self.ready[:2]]
+        return self.ready
 
     def posed(self, rise, degrees):
         """The picture with shoulders raised by a share of the face's height, and head tilted."""
@@ -247,6 +414,7 @@ class Engine:
         if env["CUTOUT"] not in ("0", "1"):
             raise ValueError("CUTOUT must be 0 or 1")
         self.cutout = None
+        self.guide = Guide(torch, self.pipeline.device)
         if env["CUTOUT"] == "1":
             self.cutout = Cutout(torch, self.pipeline.device, env["CUTOUT_REPO"], env["CUTOUT_WEIGHTS"])
 
@@ -260,7 +428,7 @@ class Engine:
             face = np.array(boxes[int(np.argmax(scores))]) * [self.width, self.height, self.width, self.height]
         else:
             log.warning("no face found in %s: no breathing or sway", path)
-        return Picture(rgb.astype(np.float32) / 127.5 - 1, face)
+        return Picture(rgb.astype(np.float32) / 127.5 - 1, face, transparency(path, self.width))
 
     def latent(self, picture, rise, tilt):
         posed = self.torch.from_numpy(picture.posed(rise, tilt)).to(self.pipeline.device, self.pipeline.param_dtype)
@@ -290,6 +458,8 @@ class Engine:
     def open(self, avatar, files):
         """Start from the first frame. The lead-in is made once for each set of pictures."""
         self.hung = None
+        self.guide.forget()
+        self.pose = self.pose_before = 0, 0
         stamp = tuple((mode, str(path), path.stat().st_mtime_ns) for mode, path in sorted(files.items()))
         cached = self.opened.get(avatar)
         if cached is None or cached[0] != stamp:
@@ -299,8 +469,8 @@ class Engine:
             if self.cutout:
                 self.cutout.forget()
                 self.own_background = self.cutout.own_background(middle_square(files["neutral"], self.width))
-            self.shown = "neutral"
             self.clocks = self.clocks_before = 0, 0
+            self.gradual = self.gradual_before = {name: AS_MADE[name] for name in GRADUAL}
             self.heard = np.zeros(self.window_samples, np.float32)
             for _ in range(self.lead_in):  # thrown away: the first pieces can be blurred
                 self.render(np.zeros(self.piece * self.per_frame, np.int16), "neutral", self.piece, AS_MADE)
@@ -313,11 +483,12 @@ class Engine:
         p = self.pipeline
         p.latent_motion_frames, p.original_color_reference = state["motion"].clone(), state["colour"]
         p.generator.manual_seed(self.seed)
-        self.pictures, self.video, self.shown = state["pictures"], state["video"], "neutral"
+        self.pictures, self.video = state["pictures"], state["video"]
         self.clocks = self.clocks_before = 0, 0
         self.own_background, self.hung = state["own_background"], None
         if self.cutout:
             self.cutout.memory = state["cutout"]
+        self.gradual = self.gradual_before = {name: AS_MADE[name] for name in GRADUAL}
         self.heard = np.zeros(self.window_samples, np.float32)
 
     video = own_background = hung = None
@@ -335,19 +506,22 @@ class Engine:
         seconds = self.piece / self.fps
         self.clocks = (self.clocks_before[0] + seconds / look["breath_seconds"],
                        self.clocks_before[1] + seconds * look["sway_speed"])
+        self.gradual_before = {name: a + (self.gradual[name] - a) * share for name, a in self.gradual_before.items()}
+        self.gradual = {name: a + float(np.clip(look[name] - a, -GRADUAL[name] * seconds, GRADUAL[name] * seconds))
+                        for name, a in self.gradual_before.items()}
+        now = self.gradual
         # One extra piece is remembered, so that `keep` can take it back.
         self.heard = np.concatenate([self.heard, pcm.astype(np.float32) / 32768.0])
         self.heard = self.heard[-(self.window_samples + self.piece * self.per_frame):]
 
         breaths, t = (2 * np.pi * clock for clock in self.clocks)
-        rise = look["breath_depth"] / 100 * (0.5 - 0.5 * np.cos(breaths))
-        tilt = look["sway"] * (0.6 * np.sin(t / 7.3) + 0.4 * np.sin(t / 11.9))  # never quite repeats
-        wanted = mode if mode in self.pictures else "neutral"
-        latent = self.latent(self.pictures[wanted], rise, tilt)
-        if wanted != self.shown:  # half way for one piece, so the change is gradual
-            latent = (latent + self.latent(self.pictures[self.shown], rise, tilt)) / 2
-            self.shown = wanted
-        p.ref_img_latent = latent
+        rise = now["breath_depth"] / 100 * (0.5 - 0.5 * np.cos(breaths))
+        tilt = now["tilt"] + now["sway"] * (0.6 * np.sin(t / 7.3) + 0.4 * np.sin(t / 11.9))  # never quite repeats
+        # FlashHead moves from one picture to the next by itself, over the piece.
+        picture = self.pictures.get(mode, self.pictures["neutral"])
+        p.ref_img_latent = self.latent(picture, rise, tilt)
+        self.pose_before = [a + (b - a) * share for a, b in zip(self.pose_before, self.pose)]
+        self.pose = rise, tilt
 
         audio = self.sound(self.heard[-self.window_samples:])
         if look["speech"] != 1:
@@ -356,7 +530,17 @@ class Engine:
         self.video = video[None].to(p.param_dtype)
         frames = ((video[:, self.motion:] + 1) / 2).clamp(0, 1)
         if self.cutout:
-            frames = self.cutout.lay_over(frames, self.backdrop(background, look), keep, self.piece, look)
+            closer = np.linspace(self.gradual_before["closer"], now["closer"], self.piece + 1)[1:].tolist()
+            hers = None
+            if look["detail"]:
+                poses = np.linspace(self.pose_before, self.pose, self.piece + 1)[1:].tolist()
+                hers = self.guide.hers(picture, frames.permute(1, 0, 2, 3), poses, keep)
+            else:
+                self.guide.forget()
+            if hers is not None:
+                hers = (hers * look["detail"]).to(self.torch.float16)
+            frames = self.cutout.lay_over(frames, self.backdrop(background, look), keep, self.piece, look,
+                                          closer, self.pictures["neutral"].middle, hers)
         frames = (frames.float() * 255).clamp(0, 255).to(self.torch.uint8)
         frames = frames.permute(1, 2, 3, 0).contiguous().cpu().numpy()
         return b"".join(cv2.cvtColor(frame, cv2.COLOR_RGB2YUV_I420).tobytes() for frame in frames)

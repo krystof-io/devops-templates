@@ -158,11 +158,11 @@ class FaceClient(AbstractRendererClient):
 
     @asynccontextmanager
     async def generate(self, request: RendererRequest):
-        avatar = request.config.avatar_id
+        avatar, state = request.config.avatar_id, kio_avatar_mode.get_mode(0.0)
         query: dict[str, str | int] = {
-            "avatar": avatar, "mode": kio_avatar_mode.get_mode(0.0),
+            "avatar": avatar, "mode": state,
             "background": flash_tuning.background(avatar, request.config.background_id),
-            "look": json.dumps(flash_tuning.look(avatar)),
+            "look": json.dumps(flash_tuning.look(avatar, state)),
         }
         if request.state is not None:
             query |= {"session": request.state.decode(), "keep": session.kept_before}
