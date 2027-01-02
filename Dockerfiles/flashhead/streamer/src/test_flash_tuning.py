@@ -8,8 +8,10 @@ import flash_tuning
 
 os.environ.update({name: str(n + 1) for n, name in enumerate(flash_tuning.KEYS.values())})
 os.environ.update({name: "1" for name in flash_tuning.POSE_KEYS.values()} | {"KIO_POSE_THINKING_TILT": "6", "KIO_POSE_THINKING_SWAY": "0.5"})
+os.environ.update({"KIO_FILLER_ON": "0", "KIO_FILLER_AFTER_S": "5", "KIO_FILLER_EVERY_S": "20",
+                   "KIO_FILLER_THINKING": "One moment.\nLet me think.\n", "KIO_FILLER_TOOL": ""})
 os.environ["KIO_AVATAR_SETTINGS_FILE"] = os.path.join(tempfile.mkdtemp(), "settings.json")
-os.environ["AVTR1_LOCAL_STORAGE"] = tempfile.mkdtemp()
+os.environ["KIO_DATA_DIR"] = tempfile.mkdtemp()
 import kio_avatar_mode as mode  # noqa: E402
 import kio_avatar_settings as settings  # noqa: E402
 from avaturn_live_streamer.event_bus import EventBus  # noqa: E402
@@ -20,6 +22,13 @@ groups = list(dict.fromkeys(f["group"] for f in settings.SCHEMA))
 assert groups == list(flash_tuning._GROUPS), groups
 assert not {"llm_max_tokens", "system_prompt", "gain.head", "noise_alpha", "noise_trunc_z"} & set(settings.DEFAULTS)
 assert set(mode.POSE_MODES) == set(flash_tuning.STATES) <= set(mode.MODES)
+# Lines for an avatar with none of her own; her own win, and so does an emptied box.
+fillers = ["filler.on", "filler.after_s", "filler.every_s", "filler.thinking", "filler.tool"]
+assert [settings.get("iris", key) for key in fillers] == [False, 5, 20, "One moment.\nLet me think.", ""]
+settings.save("iris", {"filler.on": True, "filler.thinking": "Stand by.", "filler.every_s": 30})
+assert [settings.get("iris", key) for key in fillers] == [True, 5, 30, "Stand by.", ""]
+settings.save("iris", {"filler.thinking": ""})
+assert settings.get("iris", "filler.thinking") == "" and settings.get("iris", "filler.on") is False
 look = flash_tuning.look("selene", "idle")
 assert (look["tilt"], look["closer"]) == (0, 1), look
 assert look["breath_depth"] == 1 and look["breath_seconds"] == 2 and look["size"] == 1, look

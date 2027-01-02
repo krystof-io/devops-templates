@@ -1,4 +1,4 @@
-# FlashHead behind the streamer. Not upstream code; copied to src/ at image build.
+# FlashHead behind the streamer.
 #
 # FlashHead makes 24 frames (0.96 s) at a time, where the streamer was written for a
 # model that makes 5. Waiting for each long piece to finish would make every reply and

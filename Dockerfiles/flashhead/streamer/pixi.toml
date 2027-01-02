@@ -1,0 +1,28 @@
+# The streamer's Python environment. After a change: `pixi lock` in this folder, then look
+# at the diff of pixi.lock. The image installs exactly what the lock names, by hash.
+[workspace]
+name = "flashhead-streamer"
+channels = ["https://prefix.dev/conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "==3.12"
+
+[pypi-dependencies]
+aiortc = ">=1.9.0"
+anyio = ">=4.0"
+asyncstdlib = ">=3.12.4"
+attrs = ">=24.2.0"
+av = ">=12.0.0"
+fastapi = ">=0.111.0"
+httpx = ">=0.26.0"
+numpy = ">=2.1.1"
+opentelemetry-api = ">=1.20"
+pydantic-settings = ">=2.10.1"
+soxr = ">=0.5.0.post1"
+structlog = ">=24.4.0"
+typeid-python = ">=0.3.1"
+typer = ">=0.12.5"
+uuid6 = "*"
+uvicorn = ">=0.30.6"
+websockets = ">=14.0"

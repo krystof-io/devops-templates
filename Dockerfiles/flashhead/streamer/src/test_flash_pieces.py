@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 os.environ["KIO_RENDER_AHEAD_S"] = "0.42"
 os.environ["KIO_READY_TIMEOUT"] = "10"
-os.environ["AVTR1_LOCAL_STORAGE"] = "/tmp"
+os.environ["KIO_DATA_DIR"] = "/tmp"
 import numpy as np  # noqa: E402
 
 import flash_pieces  # noqa: E402
@@ -100,8 +100,8 @@ def sound_changes(peer, since, to):
 async def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Face)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    registry = RendererClientRegistry({"avtrn-1": flash_pieces.FaceClient(f"http://127.0.0.1:{server.server_port}")})
-    config = RendererConfig(avatar_id="a", background_id="b", pixel_format=PixelFormat.YUV_I420, model="avtrn-1")
+    registry = RendererClientRegistry({"flashhead": flash_pieces.FaceClient(f"http://127.0.0.1:{server.server_port}")})
+    config = RendererConfig(avatar_id="a", background_id="b", pixel_format=PixelFormat.YUV_I420, model="flashhead")
     flash_pieces.new_session()
     bus, clocks, peer = EventBus(ready_timeout=10), StreamClocks(), Peer()
     result = {}

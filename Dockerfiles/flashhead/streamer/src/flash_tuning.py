@@ -1,5 +1,5 @@
 # The Tune panel's settings for FlashHead, and the end of a session in which nothing
-# happens. Not upstream code; copied to src/ at image build. Standard library only.
+# happens. Standard library only.
 #
 # The settings are added to kio_avatar_settings, which stores them for each avatar. Their
 # starting values come from Kubernetes (tune.yaml). flash_pieces.FaceClient sends them to
@@ -56,16 +56,18 @@ _POSE = [
 ]
 POSE_KEYS = {"pose.strength": "KIO_POSE_STRENGTH"} | {
     f"pose.{state}.{name}": f"KIO_POSE_{state.upper()}_{env}" for state in STATES for name, _, env, *_ in _POSE}
+# The short lines she says while Hermes works. Kubernetes name, kind.
+FILLER_KEYS = {
+    "filler.on": ("KIO_FILLER_ON", "flag"), "filler.after_s": ("KIO_FILLER_AFTER_S", "number"),
+    "filler.every_s": ("KIO_FILLER_EVERY_S", "number"),
+    "filler.thinking": ("KIO_FILLER_THINKING", "text"), "filler.tool": ("KIO_FILLER_TOOL", "text")}
 _MOST = {"sway": 10, "breath_depth": 20, "breath_seconds": 20}  # what the face service accepts (LOOK in face_server.py)
 _LEAST = {"breath_seconds": 2}
 _GROUPS = ("Movement", "Poses", "Picture", "Background", "Blending in", "Conversation", "Emotion tags", "Fillers")
-_THEIRS = ("Picture", "Conversation", "Emotion tags", "Fillers")  # what is kept of AVTR-1's
-# Hermes writes the replies, so these would do nothing.
-_HIDDEN = ("llm_max_tokens", "system_prompt")
 
 
-def fields(theirs: list[tuple]) -> list[tuple]:
-    """AVTR-1's settings without the ones only its face has, and FlashHead's."""
+def fields(others: list[tuple]) -> list[tuple]:
+    """The other settings (kio_avatar_settings.py) and the face's, in the panel's order."""
     ours = [(f"face.{name}", label, group, "number", 0.0, lo, hi, step, text)
             for name, label, group, _, lo, hi, step, text in _FACE]
     ours.append(("face.background", "Background", "Background", "text", "", None, None, None,
@@ -74,9 +76,8 @@ def fields(theirs: list[tuple]) -> list[tuple]:
                  "Scales every pose at once. 0 = none: she looks the same whatever Hermes does."))
     ours += [(f"pose.{state}.{name}", f"{state.capitalize()}: {label}", "Poses", "number", 0.0, lo, hi, step, text)
              for state in STATES for name, label, _, lo, hi, step, text in _POSE]
-    both = [f for f in theirs if f[2] in _THEIRS and f[0] not in _HIDDEN] + ours
     # The choice of background goes above its blur and brightness.
-    return sorted(both, key=lambda f: (_GROUPS.index(f[2]), f[0] != "face.background"))
+    return sorted(others + ours, key=lambda f: (_GROUPS.index(f[2]), f[0] != "face.background"))
 
 
 def use_deployment_values() -> None:
@@ -85,6 +86,9 @@ def use_deployment_values() -> None:
 
     for key, name in (KEYS | POSE_KEYS).items():
         settings.set_default(key, env.number(name))
+    for key, (name, kind) in FILLER_KEYS.items():
+        # The lines without spaces around them, as the panel saves them.
+        settings.set_default(key, env.text(name).strip() if kind == "text" else getattr(env, kind)(name))
 
 
 def look(avatar: str, state: str) -> dict[str, float]:

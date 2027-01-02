@@ -1,0 +1,1743 @@
+<!-- SPDX-FileCopyrightText: 2026 Goodsize Inc. -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1115" />
+  <title>Local Stream</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #181b22;
+      --panel-2: #1f232c;
+      --border: #2a2f3a;
+      --text: #e7e9ee;
+      --muted: #9aa3b2;
+      --accent: #4f8cff;
+      --accent-hover: #6a9fff;
+      --danger: #e5484d;
+      --ok: #30a46c;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .app { max-width: 560px; margin: 0 auto; padding: 48px 24px 24px; }
+    h1 { font-size: 22px; font-weight: 600; margin: 0 0 24px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .field { margin-bottom: 16px; }
+    .field:last-child { margin-bottom: 0; }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    select, button, input, textarea { font: inherit; color: var(--text); }
+    select, input, textarea {
+      width: 100%;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    textarea { resize: vertical; min-height: 72px; font-family: inherit; }
+    select {
+      appearance: none;
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa3b2' stroke-width='2'><polyline points='6 9 12 15 18 9'/></svg>");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      padding-right: 32px;
+    }
+    select:focus, input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 8px 14px;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      border-radius: 0;
+      font-weight: 500;
+    }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .engine-panel { display: flex; flex-direction: column; gap: 14px; }
+    .error-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--danger);
+      background: #2a1217;
+      border-radius: 6px;
+      color: var(--danger);
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      background: var(--accent);
+      border: none;
+      border-radius: 6px;
+      padding: 10px 18px;
+      cursor: pointer;
+      font-weight: 500;
+      transition: background 0.12s;
+      color: var(--text);
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: var(--modal-w, min(720px, 100%));
+      max-width: 100%;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 48px);
+      transition: width 0.18s ease;
+    }
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .dot {
+      display: inline-block;
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.live { background: var(--ok); box-shadow: 0 0 0 4px rgba(48,164,108,0.18); }
+    .icon-btn {
+      background: transparent; border: none; color: var(--muted);
+      cursor: pointer; padding: 4px 8px; font-size: 20px; line-height: 1; border-radius: 4px;
+    }
+    .icon-btn:hover { background: var(--panel-2); color: var(--text); }
+    .modal-body { padding: 16px 18px; overflow: auto; }
+    .video-wrap {
+      background: #000;
+      border-radius: 8px;
+      overflow: hidden;
+      width: 100%;
+      aspect-ratio: var(--video-ar, 16 / 9);
+      transition: aspect-ratio 0.15s ease;
+      position: relative;
+    }
+    .ended-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: rgba(15, 17, 21, 0.92);
+      text-align: center;
+      padding: 24px;
+    }
+    .ended-overlay .title { font-size: 18px; font-weight: 600; color: var(--text); }
+    .ended-overlay .sub { font-size: 13px; color: var(--muted); max-width: 360px; }
+    video { width: 100%; height: 100%; display: block; object-fit: contain; background: #000; }
+    .modal-controls { margin-top: 14px; }
+
+    .mic-toggle-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 96px;
+      height: 96px;
+      flex: 0 0 auto;
+    }
+    .mic-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-height: 96px;
+    }
+    .mic-select {
+      flex: 1 1 auto;
+      max-width: 320px;
+      margin-left: auto;
+    }
+    .mic-toggle {
+      position: relative;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .mic-toggle:hover { background: #262b35; }
+    .mic-toggle.muted { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .mic-toggle.muted:hover { background: #f15a5f; }
+    .mic-toggle::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: calc(56px + var(--halo, 0px));
+      height: calc(56px + var(--halo, 0px));
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(74,222,128,0.95) 0%, rgba(48,164,108,0.55) 45%, rgba(48,164,108,0) 75%);
+      z-index: -1;
+      pointer-events: none;
+      transition: width 0.08s ease-out, height 0.08s ease-out, opacity 0.15s;
+      opacity: var(--halo-opacity, 0);
+    }
+    .mic-toggle.muted::before { background: radial-gradient(circle, rgba(229,72,77,0.7) 0%, rgba(229,72,77,0.3) 45%, rgba(229,72,77,0) 75%); }
+    .mic-toggle svg { width: 22px; height: 22px; }
+
+    .probe { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
+    .probe.warn { border-color: #b06b1c; background: #2a1f12; }
+    .probe.bad { border-color: var(--danger); background: #2a1217; }
+    .probe-title { font-weight: 600; margin-bottom: 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .probe ul { margin: 0; padding-left: 18px; }
+    .probe li { color: var(--muted); }
+    .probe li.ok { color: var(--ok); }
+    .probe li.miss { color: var(--danger); }
+    .probe .hint { margin-top: 8px; color: var(--muted); font-size: 12px; }
+    .probe code { background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+    .log-section { margin-top: 24px; }
+    .log-section summary {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      font-weight: 500;
+      cursor: pointer;
+      padding: 4px 0;
+      list-style: none;
+    }
+    .log-section summary::-webkit-details-marker { display: none; }
+    .log-section summary::before {
+      content: "▸";
+      display: inline-block;
+      width: 14px;
+      transition: transform 0.12s;
+    }
+    .log-section[open] summary::before { transform: rotate(90deg); }
+    .log-section pre { margin-top: 6px; }
+    pre#log {
+      margin: 0;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 220px;
+      overflow: auto;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+
+    /* ---- local additions: phone layout + the text/transcript bar ---- */
+    :root { --kio-bar-h: 0px; }
+    .app { padding-bottom: calc(var(--kio-bar-h) + 24px); }
+    .modal-backdrop { padding-bottom: calc(var(--kio-bar-h) + 12px); }
+    .modal { max-height: calc(100vh - 36px - var(--kio-bar-h)); max-height: calc(100dvh - 36px - var(--kio-bar-h)); }
+    /* upstream sizes the video without knowing about the bar; keep the mic controls on screen */
+    .video-wrap { max-height: calc(100vh - 230px - var(--kio-bar-h)); max-height: calc(100dvh - 230px - var(--kio-bar-h)); }
+
+    .tabs { display: none; }  /* one engine only: nothing to choose between */
+
+    #kio-say {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000;
+      padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+      background: rgba(20, 20, 24, 0.96); border-top: 1px solid var(--border);
+      font: 14px/1.35 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #ddd;
+    }
+    #kio-transcript { max-height: 8.5em; overflow-y: auto; margin-bottom: 6px; font-size: 13px; overscroll-behavior: contain; }
+    #kio-transcript:empty { display: none; }
+    .kio-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    #kio-say-text { flex: 1 1 220px; width: auto; min-width: 0; padding: 9px 10px; border-radius: 6px; border: 1px solid #555; background: #111; color: #eee; }
+    .kio-opts { display: flex; gap: 12px; align-items: center; flex: 0 0 auto; }
+    .kio-check { display: flex; align-items: center; gap: 5px; margin: 0; color: #bbb; font-size: 13px; font-weight: 400; text-transform: none; letter-spacing: 0; cursor: pointer; }
+    .kio-check input { width: 18px; height: 18px; padding: 0; margin: 0; flex: 0 0 auto; }
+    #kio-say-send { padding: 9px 16px; border-radius: 6px; border: 1px solid #666; background: #2a5; color: #fff; cursor: pointer; }
+    #kio-say-status { color: #999; font-size: 12px; min-width: 4em; }
+
+    /* tuning panel */
+    #kio-tune-toggle { padding: 9px 12px; border-radius: 6px; border: 1px solid #666; background: #333; color: #eee; cursor: pointer; }
+    #kio-tune-toggle.on { background: #46c; border-color: #68e; }
+    #kio-tune { display: none; max-height: 46vh; overflow-y: auto; margin-bottom: 8px; padding: 2px 4px 8px 0; border-bottom: 1px solid var(--border); overscroll-behavior: contain; }
+    #kio-tune.open { display: block; }
+    .kio-tune-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+    .kio-tune-head b { font-size: 14px; }
+    .kio-tune-head .kio-grow { flex: 0 0 100%; order: 1; height: 1.4em; line-height: 1.4em; overflow: hidden;
+      white-space: nowrap; text-overflow: ellipsis; color: #9a9; font-size: 12px; }
+    #kio-tune { scrollbar-gutter: stable; overflow-anchor: none; }
+    .kio-btn { padding: 5px 10px; border-radius: 6px; border: 1px solid #555; background: #2a2d35; color: #ddd; cursor: pointer; font-size: 12px; }
+    #kio-tune details { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 6px; background: rgba(255,255,255,0.02); }
+    #kio-tune summary { cursor: pointer; padding: 6px 10px; font-weight: 600; font-size: 13px; }
+    #kio-tune summary .kio-count { color: #fc9; font-weight: 400; margin-left: 6px; }
+    .kio-fields { padding: 2px 10px 8px; }
+    .kio-field { display: grid; grid-template-columns: minmax(150px, 220px) 1fr 62px 28px; gap: 8px; align-items: center; padding: 3px 0; }
+    .kio-field > span.kio-label { font-size: 13px; color: #ccc; }
+    .kio-field.changed > span.kio-label { color: #fc9; }
+    .kio-field input[type=range] { width: 100%; padding: 0; margin: 0; border: 0; background: transparent; accent-color: #6a9fff; }
+    .kio-field input[type=number] { width: 62px; padding: 3px 4px; font-size: 13px; text-align: right; }
+    .kio-field input[type=checkbox] { width: 18px; height: 18px; padding: 0; justify-self: start; }
+    .kio-field input[type=text], .kio-field textarea, .kio-field select { grid-column: 2 / 4; width: 100%; padding: 5px 8px; font-size: 13px; }
+    .kio-field textarea { min-height: 64px; }
+    .kio-reset { width: 28px; height: 26px; padding: 0; border-radius: 5px; border: 1px solid #555; background: transparent; color: #aaa; cursor: pointer; visibility: hidden; }
+    .kio-field.changed .kio-reset { visibility: visible; }
+    #kio-tune-pose-note { display: none; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 10px; border: 1px solid #68e; border-radius: 6px; background: rgba(70,100,200,0.15); font-size: 12px; }
+    #kio-tune-pose-note.open { display: flex; }
+    #kio-tune-pose-note span { flex: 1 1 auto; }
+    #kio-tune-pose-note .kio-btn { flex: 0 0 auto; white-space: nowrap; }
+    #kio-tune-json { display: none; margin: 4px 0 6px; }
+    #kio-tune-json.open { display: block; }
+    #kio-tune-json pre { margin: 0 0 6px; padding: 8px; max-height: 14em; overflow: auto; background: #0c0d10; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: all; }
+
+    /* Wide screens: tuning is a column on the right, the page and the session
+       video keep the space on the left, so both are visible at once. */
+    @media (min-width: 1000px) {
+      :root { --kio-tune-w: 440px; }
+      #kio-tune.open {
+        position: fixed; top: 0; right: 0; bottom: var(--kio-bar-h); width: var(--kio-tune-w);
+        max-height: none; margin: 0; padding: 12px 12px 12px 14px; z-index: 1001;
+        background: rgba(20, 20, 24, 0.98); border-left: 1px solid var(--border); border-bottom: 0;
+      }
+      body.kio-tuning .app { margin-right: calc(var(--kio-tune-w) + 24px); }
+      body.kio-tuning .modal-backdrop { right: var(--kio-tune-w); }
+      #kio-tune.open .kio-field { grid-template-columns: 1fr 62px 28px; }
+      #kio-tune.open .kio-field > span.kio-label { grid-column: 1 / 4; }
+      #kio-tune.open .kio-field input[type=text], #kio-tune.open .kio-field textarea, #kio-tune.open .kio-field select { grid-column: 1 / 3; }
+    }
+    @media (min-width: 1500px) { :root { --kio-tune-w: 520px; } }
+
+    @media (max-width: 640px) {
+      #kio-tune { max-height: 52vh; max-height: 52dvh; }
+      .kio-field { grid-template-columns: 1fr 62px 28px; }
+      .kio-field > span.kio-label { grid-column: 1 / 4; }
+      .kio-field input[type=text], .kio-field textarea, .kio-field select { grid-column: 1 / 3; }
+      /* 16px stops iOS Safari zooming the page when a field is focused */
+      select, input, textarea, #kio-say-text { font-size: 16px; }
+      .app { padding: 16px 12px calc(var(--kio-bar-h) + 16px); }
+      h1 { font-size: 19px; margin-bottom: 14px; }
+      .card { padding: 14px; }
+      .btn { width: 100%; padding: 12px 16px; font-size: 16px; }
+      .actions { justify-content: stretch; }
+      .tabs { flex-wrap: wrap; }
+
+      /* session view: full screen above the bar, video cropped to portrait */
+      .modal-backdrop { padding: 0 0 var(--kio-bar-h); align-items: stretch; }
+      .modal {
+        width: 100% !important; max-width: 100%; border: 0; border-radius: 0;
+        max-height: none; height: 100%;
+      }
+      .modal-header { padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); }
+      .modal-body { padding: 0; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+      .video-wrap { flex: 1 1 auto; min-height: 0; max-height: none; border-radius: 0; aspect-ratio: auto !important; }
+      video { object-fit: cover; object-position: 50% 30%; }
+      .modal-controls { margin: 0; padding: 6px 12px; flex: 0 0 auto; }
+      .mic-row { min-height: 0; gap: 10px; }
+      .mic-toggle-wrap { width: 64px; height: 64px; }
+      .mic-select { max-width: none; }
+
+      #kio-say { padding: 6px 10px calc(8px + env(safe-area-inset-bottom, 0px)); }
+      #kio-transcript { max-height: 5.4em; }
+      #kio-say-text { flex-basis: 100%; }
+      .kio-opts { flex: 1 1 auto; }
+      #kio-say-status { margin-left: auto; text-align: right; }
+    }
+    /* phone held sideways: the picture is already wide, show all of it */
+    @media (max-height: 500px) and (orientation: landscape) {
+      .modal-backdrop { padding: 0 0 var(--kio-bar-h); align-items: stretch; }
+      .modal { width: 100% !important; border: 0; border-radius: 0; max-height: none; height: 100%; }
+      .modal-header { display: none; }
+      .modal-body { padding: 0; display: flex; flex-direction: row; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+      .video-wrap { flex: 1 1 auto; min-height: 0; max-height: none; border-radius: 0; aspect-ratio: auto !important; }
+      video { object-fit: contain; }
+      .modal-controls { margin: 0; padding: 6px; flex: 0 0 auto; display: flex; align-items: center; }
+      .mic-row { flex-direction: column; min-height: 0; }
+      .mic-select { display: none; }
+      #kio-transcript { max-height: 2.8em; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <pre id="log" hidden></pre>
+
+  <div id="kio-say">
+    <div id="kio-tune">
+      <div class="kio-tune-head">
+        <b>Tuning: <span id="kio-tune-avatar">…</span></b>
+        <span class="kio-grow" id="kio-tune-status"></span>
+        <label class="kio-check" title="Hold her in a mode's pose while you tune it; the panel then shows only that pose's settings. Modes marked (no pose) leave her as she is and show every setting. The Hermes HUD sets the mode by itself from what the agent is doing.">Pose
+          <select id="kio-mode" style="width:auto;padding:4px 6px;font-size:12px"></select></label>
+        <button class="kio-btn" id="kio-tune-show" type="button">Saved values</button>
+        <button class="kio-btn" id="kio-tune-resetall" type="button">Reset all</button>
+      </div>
+      <div id="kio-tune-json">
+        <pre id="kio-tune-pre"></pre>
+        <button class="kio-btn" id="kio-tune-copy" type="button">Copy</button>
+        <a class="kio-btn" href="/avatar-settings" target="_blank" rel="noopener" style="text-decoration:none">All avatars + schema (JSON)</a>
+      </div>
+      <div id="kio-tune-pose-note">
+        <span id="kio-tune-pose-text"></span>
+        <button class="kio-btn" id="kio-tune-pose-all" type="button"></button>
+      </div>
+      <div id="kio-tune-groups"></div>
+    </div>
+    <div id="kio-transcript" aria-live="polite"></div>
+    <div class="kio-row">
+      <input id="kio-say-text" type="text" enterkeyhint="send" autocomplete="off" autocapitalize="sentences"
+             placeholder="Type for her to say (or tick ask)">
+      <div class="kio-opts">
+        <label class="kio-check" title="Send the text to the LLM as a user turn instead of speaking it verbatim"><input id="kio-say-ask" type="checkbox"> ask</label>
+        <label class="kio-check" title="Cut off whatever she is saying first"><input id="kio-say-interrupt" type="checkbox"> interrupt</label>
+        <span id="kio-say-status"></span>
+        <button id="kio-tune-toggle" type="button" title="Per-avatar motion and conversation settings; changes apply live and are saved">Tune</button>
+        <button id="kio-say-send" type="button">Send</button>
+      </div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var bar = document.getElementById("kio-say");
+      var input = document.getElementById("kio-say-text");
+      var status = document.getElementById("kio-say-status");
+      var box = document.getElementById("kio-transcript");
+
+      // Tell the layout how tall the bar is, so the page and the session view
+      // leave room for it instead of being covered.
+      function measure() {
+        document.documentElement.style.setProperty("--kio-bar-h", bar.offsetHeight + "px");
+      }
+      if (window.ResizeObserver) new ResizeObserver(measure).observe(bar);
+      window.addEventListener("resize", measure);
+      measure();
+
+      // Phones: keep the bar above the on-screen keyboard. A fixed element is
+      // positioned against the layout viewport, which the keyboard does not shrink.
+      var vv = window.visualViewport;
+      function followKeyboard() {
+        if (!vv) return;
+        var hidden = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+        bar.style.bottom = hidden + "px";
+      }
+      if (vv) {
+        vv.addEventListener("resize", followKeyboard);
+        vv.addEventListener("scroll", followKeyboard);
+      }
+
+      // Phones: some browsers leave the remote audio paused until a tap. Any tap
+      // on the page resumes whatever stream is attached but not playing.
+      document.addEventListener("click", function () {
+        document.querySelectorAll("video, audio").forEach(function (el) {
+          if (el.srcObject && el.paused) el.play().catch(function () {});
+        });
+      }, true);
+
+      // Diagnostics. Remember the page's RTCPeerConnection so its statistics can
+      // be read, and report what was received/decoded/played to the server log.
+      var kioPc = null;
+      var OrigPC = window.RTCPeerConnection;
+      if (OrigPC) {
+        window.RTCPeerConnection = function (cfg) {
+          var pc = new OrigPC(cfg);
+          if (!(cfg && cfg.kioProbe)) kioPc = pc;
+          pc.addEventListener("track", function (ev) {
+            // The avatar's sound comes from the separate <audio> element. Muting
+            // the <video> lets every phone browser start it without a tap.
+            setTimeout(function () {
+              document.querySelectorAll("video").forEach(function (v) {
+                v.muted = true;
+                v.setAttribute("muted", "");
+                if (v.srcObject && v.paused) v.play().catch(function () {});
+              });
+              document.querySelectorAll("audio").forEach(function (a) {
+                if (a.srcObject && a.paused) a.play().catch(function () {});
+              });
+            }, 50);
+          });
+          return pc;
+        };
+        window.RTCPeerConnection.prototype = OrigPC.prototype;
+        Object.keys(OrigPC).forEach(function (k) { try { window.RTCPeerConnection[k] = OrigPC[k]; } catch (e) {} });
+        if (OrigPC.generateCertificate) window.RTCPeerConnection.generateCertificate = OrigPC.generateCertificate.bind(OrigPC);
+      }
+      var reports = 0, lastPc = null;
+      async function report() {
+        var pc = kioPc;
+        if (!pc || pc.connectionState === "closed") return;
+        if (pc !== lastPc) { lastPc = pc; reports = 0; }
+        if (reports >= 8) return;  // about the first 40 s of each session
+        reports++;
+        var ev = { n: reports, pc: pc.connectionState, ice: pc.iceConnectionState, w: window.innerWidth, h: window.innerHeight };
+        var v = document.querySelector("video"), a = document.querySelector("audio");
+        if (v) { ev.v_src = !!v.srcObject; ev.v_paused = v.paused; ev.v_ready = v.readyState; ev.v_w = v.videoWidth; ev.v_h = v.videoHeight; ev.v_muted = v.muted; ev.v_err = v.error ? v.error.message || v.error.code : null; ev.v_box = v.clientWidth + "x" + v.clientHeight; }
+        if (a) { ev.a_src = !!a.srcObject; ev.a_paused = a.paused; ev.a_ready = a.readyState; }
+        try {
+          var stats = await pc.getStats(), codecs = {};
+          stats.forEach(function (s) { if (s.type === "codec") codecs[s.id] = s.mimeType; });
+          stats.forEach(function (s) {
+            if (s.type !== "inbound-rtp") return;
+            var k = s.kind === "video" ? "rv_" : "ra_";
+            ev[k + "codec"] = codecs[s.codecId] || null;
+            ev[k + "packets"] = s.packetsReceived; ev[k + "lost"] = s.packetsLost;
+            if (s.kind === "video") { ev.rv_frames_received = s.framesReceived; ev.rv_frames_decoded = s.framesDecoded; ev.rv_frames_dropped = s.framesDropped; ev.rv_size = (s.frameWidth || 0) + "x" + (s.frameHeight || 0); ev.rv_decoder = s.decoderImplementation || null; ev.rv_keyframes = s.keyFramesDecoded; ev.rv_pli = s.pliCount; ev.rv_nack = s.nackCount; }
+          });
+        } catch (e) { ev.stats_error = String(e.message || e); }
+        try {
+          fetch("/clientlog", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ua: navigator.userAgent, events: [ev] }) });
+        } catch (e) {}
+      }
+      setInterval(report, 5000);
+
+      // Phones: do not let the screen sleep while she is on it.
+      var wakeLock = null;
+      async function keepAwake() {
+        try {
+          if (navigator.wakeLock && !wakeLock && document.visibilityState === "visible") {
+            wakeLock = await navigator.wakeLock.request("screen");
+            wakeLock.addEventListener("release", function () { wakeLock = null; });
+          }
+        } catch (e) { /* not supported or denied: nothing to do */ }
+      }
+      document.addEventListener("playing", function (e) { if (e.target.tagName === "VIDEO") keepAwake(); }, true);
+      document.addEventListener("visibilitychange", function () {
+        var v = document.querySelector("video");
+        if (document.visibilityState === "visible" && v && v.srcObject && !v.paused) keepAwake();
+      });
+
+      // ---- Tuning panel: per-avatar settings, applied live and saved on every change.
+      (function () {
+        var panel = document.getElementById("kio-tune"), groupsEl = document.getElementById("kio-tune-groups");
+        var toggle = document.getElementById("kio-tune-toggle"), statusEl = document.getElementById("kio-tune-status");
+        var avatarEl = document.getElementById("kio-tune-avatar"), pre = document.getElementById("kio-tune-pre");
+        var jsonBox = document.getElementById("kio-tune-json");
+        var schema = null, defaults = {}, values = {}, avatar = "", controls = {}, saveTimer = null, pending = {}, pendingFor = "", voices = null, backgrounds = [];
+        // The mode held in the Pose selector. While it is one that has a pose, the panel shows only
+        // what shapes that pose (unless "Show every setting" was pressed for this hold).
+        var poseModes = [], heldMode = "idle", showEverything = false;
+        var poseNote = document.getElementById("kio-tune-pose-note"), poseText = document.getElementById("kio-tune-pose-text");
+        var poseAll = document.getElementById("kio-tune-pose-all"), resetAll = document.getElementById("kio-tune-resetall");
+        function posing() { return poseModes.indexOf(heldMode) >= 0; }
+        // A setting of the held pose: its own controls (pose.<mode>.*), or one that applies to every pose.
+        function ofHeldPose(key) { return key === "pose.strength" || key === "pose.blend_ms" || key.indexOf("pose." + heldMode + ".") === 0; }
+        function shown(key) { return !posing() || showEverything || ofHeldPose(key); }
+        function applyPoseFilter() {
+          var on = posing();
+          poseNote.classList.toggle("open", on);
+          if (on) {
+            poseText.textContent = showEverything
+              ? "Holding the “" + heldMode + "” pose. Every setting is shown; only the Poses group's “" + heldMode.charAt(0).toUpperCase() + heldMode.slice(1) + ": …” and “All poses: …” rows belong to this pose."
+              : "Showing only the “" + heldMode + "” pose: its own settings, and the strength of all poses. Everything else is the same in every pose.";
+            poseAll.textContent = showEverything ? "Only this pose" : "Show every setting";
+          }
+          resetAll.textContent = on && !showEverything ? "Reset this pose" : "Reset all";
+          if (!schema) return;
+          groupsEl.querySelectorAll("details").forEach(function (d) {
+            var any = false;
+            schema.forEach(function (f) {
+              if (f.group !== d.dataset.group || !controls[f.key]) return;
+              var show = shown(f.key); controls[f.key].row.style.display = show ? "" : "none"; any = any || show;
+            });
+            d.style.display = any ? "" : "none";
+            if (on && !showEverything && any) d.open = true;
+          });
+        }
+        poseAll.addEventListener("click", function () { showEverything = !showEverything; applyPoseFilter(); });
+
+        function currentAvatar() { var sel = document.getElementById("avatar"); return sel && sel.value ? sel.value : ""; }
+        function differs(key) { return values[key] !== defaults[key]; }
+        function overrides() { var o = {}; Object.keys(values).forEach(function (k) { if (differs(k)) o[k] = values[k]; }); return o; }
+        function showJson() { pre.textContent = JSON.stringify({ avatar: avatar, overrides: overrides(), values: values }, null, 2); }
+
+        function refreshMarks() {
+          var counts = {};
+          schema.forEach(function (f) {
+            var c = controls[f.key]; if (!c) return;
+            var ch = differs(f.key); c.row.classList.toggle("changed", ch);
+            if (ch) counts[f.group] = (counts[f.group] || 0) + 1;
+          });
+          groupsEl.querySelectorAll("details").forEach(function (d) {
+            var n = counts[d.dataset.group] || 0;
+            d.querySelector(".kio-count").textContent = n ? n + " changed" : "";
+          });
+          showJson();
+        }
+
+        function setControl(f) {
+          var c = controls[f.key], v = values[f.key];
+          if (f.kind === "number") { c.range.value = v; c.num.value = v; }
+          else if (f.kind === "bool") c.box.checked = !!v;
+          else {
+            if (c.text.tagName === "SELECT" && v && !Array.prototype.some.call(c.text.options, function (o) { return o.value === v; })) {
+              var o = document.createElement("option"); o.value = v; o.textContent = v + " (not offered by the server)"; c.text.appendChild(o);
+            }
+            c.text.value = v || "";
+          }
+        }
+
+        function queueSave() {
+          statusEl.textContent = "saving…";
+          clearTimeout(saveTimer);
+          saveTimer = setTimeout(save, 200);
+        }
+        async function save() {
+          clearTimeout(saveTimer);
+          var who = pendingFor, what = pending; pending = {};
+          if (!who || !Object.keys(what).length) return;
+          try {
+            await window.kioSave(who, what);
+            if (!Object.keys(pending).length) statusEl.textContent = "saved " + new Date().toLocaleTimeString() + " · applies live";
+          } catch (e) {
+            if (pendingFor === who) pending = Object.assign({}, what, pending);  // goes along with the next change
+            statusEl.textContent = "not saved: " + (e.message || e);
+          }
+        }
+        function note(key) {
+          if (pendingFor !== avatar) { save(); pendingFor = avatar; }
+          pending[key] = values[key];
+        }
+        var saves = Promise.resolve();
+        // Also used by the page's background picker. One save at a time.
+        window.kioSave = function (who, changes) {
+          var run = saves.then(async function () {
+            var url = "/avatar-settings/" + encodeURIComponent(who);
+            var r = await fetch(url, { cache: "no-store" });
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            r = await fetch(url, { method: "PUT", headers: { "content-type": "application/json" },
+              body: JSON.stringify({ values: Object.assign((await r.json()).overrides, changes) }) });
+            var b = await r.json().catch(function () { return {}; });
+            if (!r.ok) throw new Error(b.detail || "HTTP " + r.status);
+            window.dispatchEvent(new CustomEvent("kio-saved", { detail: b }));
+          });
+          saves = run.catch(function () {});
+          return run;
+        };
+        // Show what is saved now, except where something is being changed.
+        window.addEventListener("kio-saved", function (e) {
+          if (!schema || e.detail.avatar !== avatar) return;
+          schema.forEach(function (f) {
+            var c = controls[f.key], v = e.detail.values[f.key];
+            if ((pendingFor === avatar && f.key in pending) || values[f.key] === v) return;
+            if (c && c.text && c.text === document.activeElement) return;
+            values[f.key] = v; setControl(f);
+          });
+          refreshMarks();
+        });
+        function change(f, v) {
+          if (f.kind === "number") {
+            v = Number(v); if (!isFinite(v)) return;
+            v = Math.min(f.max, Math.max(f.min, v));
+          }
+          values[f.key] = v; note(f.key); setControl(f); refreshMarks(); queueSave();
+        }
+
+        function build() {
+          groupsEl.textContent = ""; controls = {};
+          var groups = {}, order = [];
+          schema.forEach(function (f) { if (!groups[f.group]) { groups[f.group] = []; order.push(f.group); } groups[f.group].push(f); });
+          order.forEach(function (g, gi) {
+            var d = document.createElement("details"); d.dataset.group = g; if (gi === 0) d.open = true;
+            var s = document.createElement("summary"); s.textContent = g;
+            var cnt = document.createElement("span"); cnt.className = "kio-count"; s.appendChild(cnt); d.appendChild(s);
+            var wrap = document.createElement("div"); wrap.className = "kio-fields";
+            groups[g].forEach(function (f) {
+              var row = document.createElement("div"); row.className = "kio-field"; row.title = f.help || "";
+              var lab = document.createElement("span"); lab.className = "kio-label"; lab.textContent = f.label; row.appendChild(lab);
+              var c = { row: row };
+              if (f.kind === "number") {
+                c.range = document.createElement("input"); c.range.type = "range"; c.range.min = f.min; c.range.max = f.max; c.range.step = f.step;
+                c.num = document.createElement("input"); c.num.type = "number"; c.num.min = f.min; c.num.max = f.max; c.num.step = f.step;
+                c.range.addEventListener("input", function () { change(f, c.range.value); });
+                c.num.addEventListener("change", function () { change(f, c.num.value); });
+                row.appendChild(c.range); row.appendChild(c.num);
+              } else if (f.kind === "bool") {
+                c.box = document.createElement("input"); c.box.type = "checkbox";
+                c.box.addEventListener("change", function () { change(f, c.box.checked); });
+                row.appendChild(c.box); row.appendChild(document.createElement("span"));
+              } else if (f.key === "tts_voice" && voices && voices.voices && voices.voices.length) {
+                // The TTS server told us which voices exist: offer them instead of free text.
+                c.text = document.createElement("select");
+                var first = document.createElement("option"); first.value = "";
+                first.textContent = "(pod default: " + (voices["default"] || "?") + ")"; c.text.appendChild(first);
+                voices.voices.forEach(function (v) { var o = document.createElement("option"); o.value = v; o.textContent = v; c.text.appendChild(o); });
+                c.text.addEventListener("change", function () { change(f, c.text.value); });
+                row.title = (f.help || "") + " — " + voices.voices.length + " voices from " + (voices.model || "the TTS server");
+                row.appendChild(c.text);
+              } else if (f.key === "face.background" && backgrounds.length) {
+                c.text = document.createElement("select");
+                [""].concat(backgrounds).forEach(function (b) {
+                  var o = document.createElement("option"); o.value = b;
+                  o.textContent = b || "(none saved: the HUD chooses)"; c.text.appendChild(o);
+                });
+                c.text.addEventListener("change", function () { change(f, c.text.value); });
+                row.appendChild(c.text);
+              } else {
+                c.text = document.createElement(f.kind === "longtext" ? "textarea" : "input");
+                if (f.kind !== "longtext") c.text.type = "text";
+                c.text.placeholder = "(pod default)";
+                c.text.addEventListener("change", function () { change(f, c.text.value.trim()); });
+                row.appendChild(c.text);
+              }
+              var rst = document.createElement("button"); rst.type = "button"; rst.className = "kio-reset"; rst.textContent = "↺";
+              rst.title = "Back to default (" + f["default"] + ")";
+              rst.addEventListener("click", function () { change(f, defaults[f.key]); });
+              row.appendChild(rst);
+              controls[f.key] = c; wrap.appendChild(row);
+            });
+            d.appendChild(wrap); groupsEl.appendChild(d);
+          });
+        }
+
+        async function load() {
+          avatar = currentAvatar(); avatarEl.textContent = avatar || "(pick an avatar)";
+          if (!avatar) return;
+          var who = avatar;
+          try {
+            await save();  // what was just changed, for the avatar shown until now
+            if (!schema) {
+              var all = await (await fetch("/avatar-settings")).json();
+              schema = all.schema; defaults = all.defaults;
+              try { voices = await (await fetch("/voices")).json(); } catch (e) { voices = null; }
+              try { backgrounds = (await (await fetch("/avatars")).json()).backgrounds || []; } catch (e) {}
+              build(); applyPoseFilter();
+            }
+            var one = await (await fetch("/avatar-settings/" + encodeURIComponent(avatar))).json();
+            if (who !== avatar) return;  // another avatar was picked meanwhile
+            values = pendingFor === who ? Object.assign(one.values, pending) : one.values;
+            schema.forEach(setControl); refreshMarks();
+            statusEl.textContent = Object.keys(one.overrides).length ? "loaded saved values" : "all defaults";
+          } catch (e) { statusEl.textContent = "could not load settings: " + (e.message || e); }
+        }
+
+        function setOpen(open) {
+          panel.classList.toggle("open", open); toggle.classList.toggle("on", open);
+          document.body.classList.toggle("kio-tuning", open);
+          try { localStorage.setItem("kio_tune_open", open ? "1" : "0"); } catch (e) {}
+          window.dispatchEvent(new Event("resize"));  // let the session view re-fit beside the panel
+          if (open) load();
+        }
+        toggle.addEventListener("click", function () { setOpen(!panel.classList.contains("open")); });
+        // Wide screens: open beside the video unless it was closed last time. Phones: closed unless opened.
+        var remembered = null;
+        try { remembered = localStorage.getItem("kio_tune_open"); } catch (e) {}
+        if (remembered === "1" || (remembered === null && window.matchMedia("(min-width: 1000px)").matches)) setOpen(true);
+        document.getElementById("kio-tune-show").addEventListener("click", function () { jsonBox.classList.toggle("open"); showJson(); });
+        document.getElementById("kio-tune-copy").addEventListener("click", function () {
+          var t = pre.textContent;
+          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function () { statusEl.textContent = "copied"; }, function () { statusEl.textContent = "select the text and copy it"; });
+          else statusEl.textContent = "select the text and copy it";
+        });
+        // Hold a mode, to see its pose while tuning it. It is sent with "voice: true" (this page
+        // always speaks), so holding thinking or tool also brings her fillers, if switched on.
+        (function () {
+          var sel = document.getElementById("kio-mode");
+          fetch("/mode").then(function (r) { return r.json(); }).then(function (m) {
+            (m.modes || []).forEach(function (name) {
+              var o = document.createElement("option"); o.value = name;
+              o.textContent = name + ((m.pose_modes || []).indexOf(name) >= 0 ? "" : " (no pose)"); sel.appendChild(o);
+            });
+            sel.value = m.mode || "idle";
+            poseModes = m.pose_modes || []; heldMode = sel.value; applyPoseFilter();
+          }).catch(function () {});
+          sel.addEventListener("change", function () {
+            heldMode = sel.value; showEverything = false; applyPoseFilter();
+            fetch("/mode", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: sel.value, voice: true }) })
+              .then(function (r) { statusEl.textContent = r.ok ? "pose: " + sel.value : "could not set the pose"; });
+          });
+        })();
+        document.getElementById("kio-tune-resetall").addEventListener("click", function () {
+          if (!schema || !avatar) return;
+          // While only one pose is shown, only that pose's own settings are reset: nothing out of sight changes.
+          var only = posing() && !showEverything;
+          if (!window.confirm(only ? "Reset the “" + heldMode + "” pose for " + avatar + " to its defaults? (The strength of all poses is left as it is.)"
+                                   : "Reset every setting for " + avatar + " to its default?")) return;
+          schema.forEach(function (f) { if (!only || f.key.indexOf("pose." + heldMode + ".") === 0) { values[f.key] = defaults[f.key]; note(f.key); setControl(f); } });
+          refreshMarks(); queueSave();
+        });
+        // The avatar picker belongs to the page's own code; just notice when its value changes.
+        setInterval(function () { if (panel.classList.contains("open") && currentAvatar() !== avatar) load(); }, 700);
+      })();
+
+      async function send() {
+        var text = input.value.trim();
+        if (!text) return;
+        status.textContent = "sending…";
+        try {
+          var r = await fetch("/say", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              text: text,
+              interrupt: document.getElementById("kio-say-interrupt").checked,
+              mode: document.getElementById("kio-say-ask").checked ? "ask" : "say",
+            }),
+          });
+          if (r.ok) { status.textContent = "queued"; input.value = ""; }
+          else { var b = await r.json().catch(function () { return {}; }); status.textContent = r.status + ": " + (b.detail || "error"); }
+        } catch (e) { status.textContent = "failed: " + (e.message || e); }
+      }
+      document.getElementById("kio-say-send").addEventListener("click", send);
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter") send(); });
+
+      var colors = { you: "#8cf", avatar: "#fc9", system: "#888" };
+      var lastKey = "";
+      async function poll() {
+        if (document.visibilityState !== "visible") return;
+        try {
+          var r = await fetch("/transcript");
+          if (!r.ok) return;
+          var data = await r.json();
+          var entries = data.entries.slice(-12);
+          var key = JSON.stringify(entries);
+          if (key === lastKey) return;
+          lastKey = key;
+          box.textContent = "";
+          entries.forEach(function (e) {
+            var line = document.createElement("div");
+            var who = document.createElement("b");
+            who.textContent = (e.role === "avatar" && e.name ? e.name : e.role) + ": ";
+            who.style.color = colors[e.role] || "#ccc";
+            line.appendChild(who);
+            line.appendChild(document.createTextNode(e.text));
+            var bits = [];
+            if (e.filler) bits.push("filler");
+            // The mood each sentence was spoken in (emotion tags); "-" = it went out untagged.
+            if (e.moods) bits.push("moods: " + e.moods.map(function (m) { return m || "-"; }).join(" · "));
+            if (e.tag_s != null) bits.push("tagger " + e.tag_s + "s" + (e.tag_calls > 1 ? " x" + e.tag_calls : "") + (e.tag_failed ? ", " + e.tag_failed + " failed" : ""));
+            if (e.stt_s != null) bits.push("stt " + e.stt_s + "s");
+            if (e.llm_first_sentence_s != null) bits.push("llm " + e.llm_first_sentence_s + "s");
+            if (e.heard_to_first_audio_s != null) bits.push("to first audio " + e.heard_to_first_audio_s + "s");
+            if (e.text_to_first_audio_s != null) bits.push("text to first audio " + e.text_to_first_audio_s + "s");
+            if (bits.length) {
+              var t = document.createElement("span");
+              t.textContent = "  (" + bits.join(", ") + ")";
+              t.style.color = "#777";
+              line.appendChild(t);
+            }
+            box.appendChild(line);
+          });
+          box.scrollTop = box.scrollHeight;
+        } catch (e) { /* page still works without the transcript */ }
+      }
+      setInterval(poll, 1000);
+      poll();
+    })();
+  </script>
+
+  <script type="importmap">{"imports": {"preact": "/vendor/preact.module.js"}}</script>
+  <script type="module">
+    import { h, render } from "preact";
+    import { useState, useEffect, useRef, useCallback } from "/vendor/hooks.module.js";
+    import htm from "/vendor/htm.module.js";
+
+    const html = htm.bind(h);
+
+    const logEl = document.getElementById("log");
+    const log = (...a) => {
+      // Keep a hidden log buffer; rendered inline by component.
+      logEl.textContent += a.join(" ") + "\n";
+      window.dispatchEvent(new CustomEvent("applog", { detail: logEl.textContent }));
+    };
+
+    const ENGINE_TABS = [
+      { id: "local", label: "Local" },
+    ];
+
+    // Echo cancellation + noise suppression + auto gain control. Suppresses
+    // the avatar's own audio (played back through the user's speakers) from
+    // feeding into the mic, which the engine would otherwise transcribe and
+    // respond to. Browser support varies (Chromium honors all three;
+    // Safari/Firefox at minimum honor echoCancellation).
+    const MIC_PROCESSING_CONSTRAINTS = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+
+    function buildMicConstraints(deviceId) {
+      const base = deviceId ? { deviceId: { exact: deviceId } } : {};
+      return { ...base, ...MIC_PROCESSING_CONSTRAINTS };
+    }
+
+    const OPENAI_VOICES = [
+      "alloy", "ash", "ballad", "cedar", "coral", "echo",
+      "marin", "sage", "shimmer", "verse",
+    ];
+    const DEFAULT_OPENAI_MODEL = "gpt-realtime-2";
+    const DEFAULT_OPENAI_VOICE = "shimmer";
+    const DEFAULT_OPENAI_PROMPT =
+      "You are a friendly, concise voice assistant. Speak naturally and keep " +
+      "answers under 50 words. Avoid emojis or unreadable symbols.";
+
+    function useLocalStorage(key, initial) {
+      const [val, setVal] = useState(() => {
+        try {
+          const v = localStorage.getItem(key);
+          return v === null ? initial : v;
+        } catch { return initial; }
+      });
+      useEffect(() => {
+        try { localStorage.setItem(key, val ?? ""); } catch {}
+      }, [key, val]);
+      return [val, setVal];
+    }
+
+    async function fetchIceConfig() {
+      const r = await fetch("/ice-servers");
+      if (!r.ok) throw new Error("GET /ice-servers " + r.status);
+      return r.json();  // { iceServers, iceTransportPolicy }
+    }
+
+    // aiortc on the server side has no trickle-ICE endpoint, so we must wait
+    // for the browser to finish gathering candidates and ship the complete
+    // SDP. Otherwise the server only ever sees the initial host candidates
+    // and never learns the browser's TURN-relay public addresses -> server's
+    // TURN drops every connectivity-check packet for lack of permission.
+    async function waitForIceGatheringComplete(pc, timeoutMs = 8000) {
+      if (pc.iceGatheringState === "complete") return;
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        const onChange = () => { if (pc.iceGatheringState === "complete") finish(); };
+        pc.addEventListener("icegatheringstatechange", onChange);
+        setTimeout(finish, timeoutMs);
+      });
+    }
+
+    // Run a real ICE handshake against /probe-offer with iceTransportPolicy=all,
+    // then inspect the selected candidate pair to see whether the server is
+    // actually reachable via direct UDP (host/srflx) or only via TURN (relay).
+    //
+    // This is more honest than browser-side-only candidate gathering: srflx
+    // candidates appearing locally only prove the browser can reach a STUN
+    // server, NOT that the AWS box can receive UDP from the browser.
+    async function probeConnectivity({ iceTimeoutMs = 10000 } = {}) {
+      const cfg = await fetchIceConfig();
+      const turnUrls = (cfg.iceServers || []).flatMap((s) =>
+        (Array.isArray(s.urls) ? s.urls : [s.urls]).filter((u) => /^turns?:/i.test(u))
+      );
+      const pc = new RTCPeerConnection({ iceServers: cfg.iceServers, iceTransportPolicy: "all" });
+      const localTypes = new Set();
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate) return;
+        const m = /\btyp\s+(\w+)\b/.exec(ev.candidate.candidate || "");
+        if (m) localTypes.add(m[1]);
+      };
+      pc.createDataChannel("probe");
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitForIceGatheringComplete(pc);
+
+      let result = { serverConfig: cfg, turnConfigured: turnUrls.length > 0, localTypes, status: "unknown" };
+      try {
+        const r = await fetch("/probe-offer", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type }),
+        });
+        if (!r.ok) throw new Error("/probe-offer " + r.status + " " + (await r.text()));
+        const answer = await r.json();
+        await pc.setRemoteDescription(answer);
+
+        // Wait for ICE to reach connected/completed, or timeout.
+        const finalState = await new Promise((resolve) => {
+          const onChange = () => {
+            const s = pc.iceConnectionState;
+            if (s === "connected" || s === "completed" || s === "failed") {
+              pc.removeEventListener("iceconnectionstatechange", onChange);
+              resolve(s);
+            }
+          };
+          if (["connected", "completed", "failed"].includes(pc.iceConnectionState)) {
+            return resolve(pc.iceConnectionState);
+          }
+          pc.addEventListener("iceconnectionstatechange", onChange);
+          setTimeout(() => resolve("timeout"), iceTimeoutMs);
+        });
+
+        // Inspect selected candidate pair from getStats.
+        let selected = null;
+        const stats = await pc.getStats();
+        // Standard: a candidate-pair with selected:true (or the
+        // transport's selectedCandidatePairId). Fall back to nominated/succeeded.
+        let transportSelectedId = null;
+        stats.forEach((s) => {
+          if (s.type === "transport" && s.selectedCandidatePairId) {
+            transportSelectedId = s.selectedCandidatePairId;
+          }
+        });
+        stats.forEach((s) => {
+          if (s.type !== "candidate-pair") return;
+          if (s.id === transportSelectedId || s.selected || s.nominated && s.state === "succeeded") {
+            selected = s;
+          }
+        });
+        if (selected) {
+          const local = stats.get(selected.localCandidateId);
+          const remote = stats.get(selected.remoteCandidateId);
+          result.selected = {
+            localType: local?.candidateType || "?",
+            remoteType: remote?.candidateType || "?",
+          };
+          result.status = "connected";
+        } else if (finalState === "failed") {
+          result.status = "failed";
+        } else if (finalState === "timeout") {
+          result.status = "timeout";
+        } else {
+          result.status = "no_selected_pair";
+        }
+      } catch (e) {
+        result.status = "error";
+        result.error = e.message || String(e);
+      } finally {
+        try { pc.close(); } catch {}
+      }
+      return result;
+    }
+
+    function useConnectivityProbe() {
+      const [state, setState] = useState({ status: "loading" });
+      useEffect(() => {
+        let alive = true;
+        (async () => {
+          try {
+            const r = await probeConnectivity();
+            if (alive) setState({ status: "ok", ...r });
+          } catch (e) {
+            if (alive) setState({ status: "error", error: e.message || String(e) });
+          }
+        })();
+        return () => { alive = false; };
+      }, []);
+      return state;
+    }
+
+    function ConnectivityCard({ probe }) {
+      if (probe.status === "loading") {
+        return html`<div class="probe"><div class="probe-title">Connectivity</div>Checking… (real ICE handshake against /probe-offer)</div>`;
+      }
+      const { turnConfigured, localTypes = new Set(), selected, status, error } = probe;
+      const hasLocalHost = localTypes.has("host");
+      const hasLocalSrflx = localTypes.has("srflx");
+      const hasLocalRelay = localTypes.has("relay");
+
+      // Real verdict: did ICE pick a direct (host/srflx) or relayed pair?
+      let verdict = null;
+      if (status === "connected" && selected) {
+        const direct = (selected.localType !== "relay") && (selected.remoteType !== "relay");
+        verdict = direct ? "direct" : "relay";
+      }
+      const cls =
+        status === "failed" || status === "timeout" || status === "error" ? "bad"
+        : verdict === "relay" && !turnConfigured ? "bad"
+        : verdict === "relay" ? "warn"
+        : "";
+
+      const row = (label, ok) => html`<li class=${ok ? "ok" : "miss"}>${ok ? "✓" : "✗"} ${label}</li>`;
+
+      return html`
+        <div class=${"probe " + cls}>
+          <div class="probe-title">Connectivity</div>
+
+          ${status === "connected" ? html`
+            <div>
+              ICE selected pair: <code>${selected.localType}</code> ↔ <code>${selected.remoteType}</code>
+              ${verdict === "direct"
+                ? html` — <span style="color: var(--ok)">direct UDP works</span>.`
+                : html` — <span style="color: #d8a04e">media relayed via TURN</span>.`}
+            </div>
+          ` : null}
+          ${status === "failed" ? html`
+            <div style="color: var(--danger)">ICE failed: neither direct nor TURN path is reachable from your browser.</div>
+          ` : null}
+          ${status === "timeout" ? html`
+            <div style="color: var(--danger)">ICE timed out — the server didn't become reachable.</div>
+          ` : null}
+          ${status === "error" ? html`
+            <div style="color: var(--danger)">Probe error: ${error}</div>
+          ` : null}
+
+          <div style="margin-top:8px; color: var(--muted); font-size:12px;">Local candidates the browser could gather:</div>
+          <ul>
+            ${row("host (local interface)", hasLocalHost)}
+            ${row("server-reflexive via STUN (own public IP)", hasLocalSrflx)}
+            ${row("relay via TURN", hasLocalRelay)}
+          </ul>
+          <div class="hint" style="margin-top:0">
+            These are <i>browser-side only</i> — srflx here just proves the browser can reach a STUN server, not that the streamer host is reachable on UDP.
+          </div>
+
+          ${verdict === "direct" && turnConfigured ? html`
+            <div class="hint">Direct UDP works, so TURN config is unused (and the session will still force relay if <code>iceTransportPolicy=relay</code> is set). Optional optimization: drop the policy override for lowest latency.</div>
+          ` : null}
+          ${(status === "failed" || status === "timeout") ? html`
+            <div class="hint">
+              The browser could not reach the streamer over UDP. It has to reach the address in <code>KIO_WEBRTC_PUBLIC_IP</code>
+              on the ports in <code>KIO_WEBRTC_UDP_PORTS</code>.
+            </div>
+          ` : null}
+        </div>
+      `;
+    }
+
+    function useRendererRegistry() {
+      // /avatars returns both lists in one round-trip — the renderer loads
+      // both avatars and backgrounds at startup and surfaces them together.
+      const [state, setState] = useState({ status: "loading", avatars: [], backgrounds: [], error: null });
+      useEffect(() => {
+        let alive = true;
+        (async () => {
+          try {
+            const r = await fetch("/avatars");
+            if (!r.ok) throw new Error(`/avatars ${r.status}`);
+            const data = await r.json();
+            if (!alive) return;
+            setState({
+              status: data.error ? "error" : "ok",
+              avatars: Array.isArray(data.avatars) ? data.avatars : [],
+              backgrounds: Array.isArray(data.backgrounds) ? data.backgrounds : [],
+              error: data.error || null,
+            });
+          } catch (e) {
+            if (alive) setState({ status: "error", avatars: [], backgrounds: [], error: e.message || String(e) });
+          }
+        })();
+        return () => { alive = false; };
+      }, []);
+      return state;
+    }
+
+    function useMics() {
+      const [mics, setMics] = useState([]);
+      const refresh = useCallback(async () => {
+        try {
+          const probe = await navigator.mediaDevices.getUserMedia({ audio: true });
+          probe.getTracks().forEach((t) => t.stop());
+        } catch (e) {
+          log("mic permission:", e.message || e);
+        }
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        setMics(devices.filter((d) => d.kind === "audioinput"));
+      }, []);
+      useEffect(() => {
+        refresh();
+        const onChange = () => refresh();
+        navigator.mediaDevices?.addEventListener?.("devicechange", onChange);
+        return () => navigator.mediaDevices?.removeEventListener?.("devicechange", onChange);
+      }, [refresh]);
+      return mics;
+    }
+
+    function useMicLevel(track) {
+      // Returns 0..1 short-term RMS of the supplied MediaStreamTrack.
+      const [level, setLevel] = useState(0);
+      useEffect(() => {
+        if (!track) { setLevel(0); return; }
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const stream = new MediaStream([track]);
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.7;
+        src.connect(analyser);
+        const buf = new Float32Array(analyser.fftSize);
+        let raf;
+        const tick = () => {
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+          const rms = Math.sqrt(sum / buf.length);
+          // Normalize: ~-50dB floor to 0dB ceiling, clamp 0..1.
+          const db = 20 * Math.log10(Math.max(rms, 1e-6));
+          const norm = Math.max(0, Math.min(1, (db + 50) / 50));
+          setLevel(norm);
+          raf = requestAnimationFrame(tick);
+        };
+        tick();
+        return () => {
+          cancelAnimationFrame(raf);
+          try { src.disconnect(); } catch {}
+          ctx.close();
+        };
+      }, [track]);
+      return level;
+    }
+
+    function MicButton({ track, muted, onToggle }) {
+      const level = useMicLevel(muted ? null : track);
+      // Map 0..1 level → 0..40px extra halo radius. Capped at 40 so the halo
+      // (button is 56px + halo) never exceeds the 96px mic-toggle-wrap and
+      // can't push neighbouring controls or grow the modal.
+      const halo = Math.round(Math.pow(level, 0.7) * 40);
+      const opacity = muted ? 0.5 : Math.min(1, 0.5 + level * 1.5);
+      const style = { "--halo": halo + "px", "--halo-opacity": opacity };
+      const icon = muted
+        ? html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="3" y1="3" x2="21" y2="21"/>
+            <path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>
+            <path d="M15 9.34V5a3 3 0 0 0-5.94-.6"/>
+            <path d="M17 16.95A7 7 0 0 1 5 12v-2"/>
+            <path d="M19 10v2a7 7 0 0 1-.11 1.23"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>`
+        : html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="3" width="6" height="12" rx="3"/>
+            <path d="M5 10v2a7 7 0 0 0 14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="23"/>
+          </svg>`;
+      return html`
+        <div class="mic-toggle-wrap">
+          <button
+            class=${"mic-toggle" + (muted ? " muted" : "")}
+            style=${style}
+            onClick=${onToggle}
+            title=${muted ? "Unmute" : "Mute"}
+            aria-pressed=${muted}
+          >${icon}</button>
+        </div>
+      `;
+    }
+
+    function ConfigCard({
+      mics, onStart, disabled, error,
+      engine, setEngine,
+      micId, setMicId,
+      registry,
+      avatarId, setAvatarId,
+      backgroundId, setBackgroundId,
+      openaiKey, setOpenaiKey,
+      openaiModel, setOpenaiModel,
+      openaiVoice, setOpenaiVoice,
+      openaiPrompt, setOpenaiPrompt,
+      cartesiaKey, setCartesiaKey,
+      cartesiaAgentId, setCartesiaAgentId,
+    }) {
+      const avatarOptions = registry.avatars || [];
+      const backgroundOptions = registry.backgrounds || [];
+      const registryHint = registry.status === "loading"
+        ? "Loading…"
+        : registry.status === "error"
+          ? `Renderer registry unavailable: ${registry.error || "unknown error"}`
+          : `${avatarOptions.length} avatar${avatarOptions.length === 1 ? "" : "s"} and ${backgroundOptions.length} background${backgroundOptions.length === 1 ? "" : "s"} loaded by the renderer.`;
+      return html`
+        <div class="card">
+          <div class="field">
+            <label for="avatar">Avatar</label>
+            <select id="avatar" value=${avatarId}
+                    onChange=${(e) => setAvatarId(e.target.value)}
+                    disabled=${avatarOptions.length === 0}>
+              ${avatarOptions.length === 0
+                ? html`<option value="">(none loaded)</option>`
+                : avatarOptions.map((a) => html`<option value=${a}>${a}</option>`)}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="background">Background</label>
+            <select id="background" value=${backgroundId}
+                    onChange=${(e) => setBackgroundId(e.target.value)}
+                    disabled=${backgroundOptions.length === 0}>
+              ${backgroundOptions.length === 0
+                ? html`<option value="">(none loaded)</option>`
+                : ["", ...backgroundOptions, ...(backgroundId && !backgroundOptions.includes(backgroundId) ? [backgroundId] : [])]
+                    .map((b) => html`<option value=${b}>${b || "(none saved: the HUD chooses, portrait here)"}</option>`)}
+            </select>
+            <div class="hint">${registryHint}</div>
+          </div>
+
+          <div class="tabs">
+            ${ENGINE_TABS.map((t) => html`
+              <button
+                class=${"tab" + (engine === t.id ? " active" : "")}
+                onClick=${() => setEngine(t.id)}
+                type="button"
+              >${t.label}</button>
+            `)}
+          </div>
+
+          ${engine === "openai" ? html`
+            <div class="engine-panel">
+              <div class="field">
+                <label for="openai-key">OpenAI API Key</label>
+                <input id="openai-key" type="password" value=${openaiKey}
+                       onInput=${(e) => setOpenaiKey(e.target.value)}
+                       placeholder="sk-..." autocomplete="off" />
+                <div class="hint">Stored in your browser's localStorage. Used server-side to mint an ephemeral realtime token per session. <a href="https://help.openai.com/en/articles/4936850-where-do-i-find-my-openai-api-key" target="_blank" rel="noopener">Where do I find this?</a></div>
+              </div>
+              <div class="field">
+                <label for="openai-model">Model</label>
+                <input id="openai-model" type="text" value=${openaiModel}
+                       onInput=${(e) => setOpenaiModel(e.target.value)}
+                       placeholder=${DEFAULT_OPENAI_MODEL} />
+                <div class="hint">e.g. <code>gpt-realtime-2</code> or another realtime model id.</div>
+              </div>
+              <div class="field">
+                <label for="openai-voice">Voice</label>
+                <select id="openai-voice" value=${openaiVoice}
+                        onChange=${(e) => setOpenaiVoice(e.target.value)}>
+                  ${OPENAI_VOICES.map((v) => html`<option value=${v}>${v}</option>`)}
+                </select>
+              </div>
+              <div class="field">
+                <label for="openai-prompt">System Prompt</label>
+                <textarea id="openai-prompt" rows="6" value=${openaiPrompt}
+                          onInput=${(e) => setOpenaiPrompt(e.target.value)}
+                          placeholder="Instructions for the assistant"></textarea>
+              </div>
+            </div>
+          ` : null}
+
+          ${engine === "cartesia" ? html`
+            <div class="engine-panel">
+              <div class="field">
+                <label for="cartesia-key">Cartesia API Key</label>
+                <input id="cartesia-key" type="password" value=${cartesiaKey}
+                       onInput=${(e) => setCartesiaKey(e.target.value)}
+                       placeholder="sk_..." autocomplete="off" />
+                <div class="hint">Stored in localStorage. Used server-side to mint a short-lived access token per session. <a href="https://play.cartesia.ai/keys" target="_blank" rel="noopener">Where do I find this?</a></div>
+              </div>
+              <div class="field">
+                <label for="cartesia-agent">Agent ID</label>
+                <input id="cartesia-agent" type="text" value=${cartesiaAgentId}
+                       onInput=${(e) => setCartesiaAgentId(e.target.value)}
+                       placeholder="agent_..." />
+                <div class="hint"><a href="https://play.cartesia.ai/agents" target="_blank" rel="noopener">Where do I find this?</a></div>
+              </div>
+            </div>
+          ` : null}
+
+          <div class="field" style="margin-top:16px;">
+            <label for="mic">Microphone</label>
+            <select id="mic" value=${micId} onChange=${(e) => setMicId(e.target.value)}>
+              ${mics.map((m, i) => html`<option value=${m.deviceId}>${m.label || `Microphone ${i + 1}`}</option>`)}
+            </select>
+          </div>
+
+          ${error ? html`<div class="error-box">${error}</div>` : null}
+
+          <div class="actions">
+            <button class="btn" disabled=${disabled} onClick=${onStart}>Start session</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function SessionModal({ open, status, micId, mics, onChangeMic, onClose, videoRef, audioRef, audioTrack, muted, onToggleMute }) {
+      const wrapRef = useRef(null);
+      const modalRef = useRef(null);
+      useEffect(() => {
+        if (!open) return;
+        const onKey = (e) => { if (e.key === "Escape") onClose(); };
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+      }, [open, onClose]);
+
+      useEffect(() => {
+        const v = videoRef.current;
+        const wrap = wrapRef.current;
+        const modal = modalRef.current;
+        if (!v || !wrap || !modal) return;
+        const apply = () => {
+          if (!v.videoWidth || !v.videoHeight) return;
+          wrap.style.setProperty("--video-ar", `${v.videoWidth} / ${v.videoHeight}`);
+          // Size modal to native video width, scaled down to fit viewport with margin
+          // for header, controls, and 24px backdrop padding. Cap viewport-height by
+          // ratio so portrait/square videos don't overflow vertically either.
+          const padX = 48;          // backdrop horizontal padding (24px each side)
+          const padY = 48;          // backdrop vertical padding
+          const chrome = 200;       // header + controls + body padding budget
+          const maxW = Math.max(320, window.innerWidth - padX);
+          const maxVideoH = Math.max(240, window.innerHeight - padY - chrome);
+          const ar = v.videoWidth / v.videoHeight;
+          const widthByHeight = maxVideoH * ar;
+          const targetW = Math.min(v.videoWidth, maxW, widthByHeight);
+          modal.style.setProperty("--modal-w", Math.round(targetW) + "px");
+        };
+        const onResize = () => apply();
+        v.addEventListener("loadedmetadata", apply);
+        v.addEventListener("resize", apply);
+        window.addEventListener("resize", onResize);
+        apply();
+        return () => {
+          v.removeEventListener("loadedmetadata", apply);
+          v.removeEventListener("resize", apply);
+          window.removeEventListener("resize", onResize);
+        };
+      }, [open]);
+
+      const backdropClick = (e) => { if (e.currentTarget === e.target) onClose(); };
+
+      return html`
+        <div class=${"modal-backdrop" + (open ? " open" : "")} onClick=${backdropClick}>
+          <div class="modal" role="dialog" aria-modal="true" ref=${modalRef}>
+            <div class="modal-header">
+              <div class="modal-title">
+                <span class=${"dot" + (status === "live" ? " live" : "")}></span>
+                <span>${status === "live" ? "Live" : status === "connecting" ? "Connecting…" : "Ended"}</span>
+              </div>
+              <button class="icon-btn" title="End session" onClick=${onClose}>×</button>
+            </div>
+            <div class="modal-body">
+              <div class="video-wrap" ref=${wrapRef}>
+                <video ref=${videoRef} autoplay playsinline></video>
+                <audio ref=${audioRef} autoplay></audio>
+                ${status === "ended" ? html`
+                  <div class="ended-overlay">
+                    <div class="title">Session ended</div>
+                    <div class="sub">This session was ended by the server: it was started on another device, timed out, or the server restarted. Close this window to start a new one here.</div>
+                  </div>
+                ` : null}
+              </div>
+              <div class="modal-controls">
+                <div class="mic-row">
+                  ${audioTrack ? html`<${MicButton} track=${audioTrack} muted=${muted} onToggle=${onToggleMute} />` : html`<div></div>`}
+                  <select id="mic-live" class="mic-select" value=${micId} onChange=${(e) => onChangeMic(e.target.value)}>
+                    ${mics.map((m, i) => html`<option value=${m.deviceId}>${m.label || `Microphone ${i + 1}`}</option>`)}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function LogPanel() {
+      const [text, setText] = useState("");
+      useEffect(() => {
+        const on = (e) => setText(e.detail);
+        window.addEventListener("applog", on);
+        return () => window.removeEventListener("applog", on);
+      }, []);
+      const preRef = useRef(null);
+      useEffect(() => { if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight; }, [text]);
+      return html`
+        <details class="log-section">
+          <summary>Log</summary>
+          <pre ref=${preRef} id="log-view">${text}</pre>
+        </details>
+      `;
+    }
+
+    function App() {
+      const mics = useMics();
+      const registry = useRendererRegistry();
+      const engine = "local", setEngine = () => {};
+      const [avatarId, setAvatarId] = useLocalStorage("avatar_id", "");
+      const [backgroundId, setBackgroundId] = useState("");
+      useEffect(() => {
+        if (!avatarId) return;
+        let current = true;
+        setBackgroundId("");
+        const show = (d) => { if (current && d.avatar === avatarId) setBackgroundId(d.overrides["face.background"] || ""); };
+        const heard = (e) => show(e.detail);
+        window.addEventListener("kio-saved", heard);
+        fetch("/avatar-settings/" + encodeURIComponent(avatarId), { cache: "no-store" })
+          .then((r) => r.json()).then(show).catch(() => {});
+        return () => { current = false; window.removeEventListener("kio-saved", heard); };
+      }, [avatarId]);
+      const pickBackground = (b) => {
+        const before = backgroundId;
+        setBackgroundId(b);
+        window.kioSave(avatarId, { "face.background": b }).then(() => setStartError(null), (e) => {
+          setBackgroundId(before); setStartError("background not saved: " + (e.message || e));
+        });
+      };
+      const [openaiKey, setOpenaiKey] = useLocalStorage("openai_api_key", "");
+      const [openaiModel, setOpenaiModel] = useLocalStorage("openai_model", DEFAULT_OPENAI_MODEL);
+      const [openaiVoice, setOpenaiVoice] = useLocalStorage("openai_voice", DEFAULT_OPENAI_VOICE);
+      const [openaiPrompt, setOpenaiPrompt] = useLocalStorage("openai_prompt", DEFAULT_OPENAI_PROMPT);
+      const [cartesiaKey, setCartesiaKey] = useLocalStorage("cartesia_api_key", "");
+      const [cartesiaAgentId, setCartesiaAgentId] = useLocalStorage("cartesia_agent_id", "");
+      const [micId, setMicId] = useState("");
+      const [open, setOpen] = useState(false);
+      const [status, setStatus] = useState("connecting");
+      const [audioTrack, setAudioTrack] = useState(null);
+      const [active, setActive] = useState(false);
+      const [muted, setMuted] = useState(false);
+      const [startError, setStartError] = useState(null);
+
+      const toggleMute = useCallback(() => {
+        setMuted((m) => {
+          const next = !m;
+          if (streamRef.current) {
+            for (const t of streamRef.current.getAudioTracks()) t.enabled = !next;
+          }
+          return next;
+        });
+      }, []);
+
+      const videoRef = useRef(null);
+      const audioRef = useRef(null);
+      const pcRef = useRef(null);
+      const senderRef = useRef(null);
+      const streamRef = useRef(null);
+
+      useEffect(() => { if (!micId && mics.length) setMicId(mics[0].deviceId); }, [mics]);
+      useEffect(() => {
+        // If the saved avatar / background is no longer loaded by the renderer,
+        // fall back to the first available one in that list.
+        if (registry.status !== "ok") return;
+        const avatarsList = registry.avatars || [];
+        if (avatarsList.length && (!avatarId || !avatarsList.includes(avatarId))) {
+          setAvatarId(avatarsList[0]);
+        }
+      }, [registry]);
+
+      const teardown = useCallback(() => {
+        try { pcRef.current?.close(); } catch {}
+        if (streamRef.current) for (const t of streamRef.current.getTracks()) t.stop();
+        pcRef.current = null;
+        senderRef.current = null;
+        streamRef.current = null;
+        setAudioTrack(null);
+        if (videoRef.current) videoRef.current.srcObject = null;
+        if (audioRef.current) audioRef.current.srcObject = null;
+      }, []);
+
+      const stop = useCallback(() => {
+        setActive(false);
+        setStatus("ended");
+        setOpen(false);
+        teardown();
+        log("stopped");
+      }, [teardown]);
+
+      // Server-side termination (timeout / shutdown / network drop): tear down
+      // media but leave the modal open with an overlay so the user sees that
+      // the session ended, instead of having the window vanish silently.
+      const handleRemoteEnd = useCallback(() => {
+        setActive((wasActive) => {
+          if (!wasActive) return wasActive;
+          setStatus("ended");
+          teardown();
+          log("session ended by server");
+          return false;
+        });
+      }, [teardown]);
+
+      const buildEngineConfig = useCallback(() => {
+        if (engine === "local") {
+          return { type: "local" };
+        }
+        if (engine === "openai") {
+          const apiKey = (openaiKey || "").trim();
+          if (!apiKey) throw new Error("OpenAI API key is required");
+          return {
+            type: "openai",
+            api_key: apiKey,
+            model: (openaiModel || "").trim() || DEFAULT_OPENAI_MODEL,
+            voice: openaiVoice || DEFAULT_OPENAI_VOICE,
+            prompt: openaiPrompt || "",
+          };
+        }
+        if (engine === "cartesia") {
+          const apiKey = (cartesiaKey || "").trim();
+          const agentId = (cartesiaAgentId || "").trim();
+          if (!apiKey) throw new Error("Cartesia API key is required");
+          if (!agentId) throw new Error("Cartesia agent id is required");
+          return { type: "cartesia", api_key: apiKey, agent_id: agentId };
+        }
+        throw new Error(`Unknown engine: ${engine}`);
+      }, [engine, openaiKey, openaiModel, openaiVoice, openaiPrompt, cartesiaKey, cartesiaAgentId]);
+
+      const start = useCallback(async () => {
+        if (active) return;
+        setStartError(null);
+        let engineConfig;
+        try {
+          engineConfig = buildEngineConfig();
+        } catch (e) {
+          setStartError(e.message || String(e));
+          return;
+        }
+        setActive(true);
+        setStatus("connecting");
+        setOpen(true);
+        setMuted(false);
+        try {
+          let iceCfg = {};
+          try {
+            iceCfg = await fetchIceConfig();
+          } catch (e) {
+            log("ice-servers fetch failed; using browser defaults:", e.message || e);
+          }
+          const pc = new RTCPeerConnection({
+            iceServers: iceCfg.iceServers || [],
+            iceTransportPolicy: iceCfg.iceTransportPolicy || "all",
+          });
+          pcRef.current = pc;
+
+          pc.ontrack = (ev) => {
+            log("ontrack", ev.track.kind);
+            if (ev.track.kind === "video" && videoRef.current) videoRef.current.srcObject = ev.streams[0];
+            else if (ev.track.kind === "audio" && audioRef.current) audioRef.current.srcObject = ev.streams[0];
+          };
+          pc.onconnectionstatechange = () => {
+            log("pc state:", pc.connectionState);
+            if (pc.connectionState === "connected") setStatus("live");
+            else if (["failed", "disconnected", "closed"].includes(pc.connectionState)) handleRemoteEnd();
+          };
+
+          const localStream = await navigator.mediaDevices.getUserMedia({
+            audio: buildMicConstraints(micId),
+            video: false,
+          });
+          streamRef.current = localStream;
+          const track = localStream.getAudioTracks()[0];
+          senderRef.current = pc.addTrack(track, localStream);
+          setAudioTrack(track);
+
+          // Server sends both audio and video back, but we already have a
+          // sendrecv audio transceiver from addTrack above (the mic). Adding a
+          // separate recvonly audio transceiver here creates a third m-line
+          // that aiortc can't match (we only set up 2 outbound tracks
+          // server-side) and the unmatched "inactive" m-line breaks BUNDLE so
+          // ICE connect() hangs without firing any checks.
+          pc.addTransceiver("video", { direction: "recvonly" });
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          await waitForIceGatheringComplete(pc);
+
+          const r = await fetch("/offer", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              engine: engineConfig,
+              sdp: pc.localDescription.sdp,
+              type: pc.localDescription.type,
+              avatar_id: avatarId,
+              background_id: backgroundId || "portrait",
+            }),
+          });
+          if (!r.ok) {
+            const body = await r.text();
+            log("offer failed:", r.status, body);
+            setStartError(`offer ${r.status}: ${body}`);
+            stop();
+            return;
+          }
+          const answer = await r.json();
+          await pc.setRemoteDescription(answer);
+          log("connected; engine =", engineConfig.type);
+        } catch (e) {
+          log("error:", e.message || e);
+          setStartError(e.message || String(e));
+          stop();
+        }
+      }, [active, micId, avatarId, backgroundId, stop, buildEngineConfig]);
+
+      const switchMic = useCallback(async (deviceId) => {
+        setMicId(deviceId);
+        if (!active || !senderRef.current) return;
+        try {
+          const next = await navigator.mediaDevices.getUserMedia({
+            audio: buildMicConstraints(deviceId),
+            video: false,
+          });
+          const newTrack = next.getAudioTracks()[0];
+          await senderRef.current.replaceTrack(newTrack);
+          if (streamRef.current) {
+            for (const t of streamRef.current.getAudioTracks()) {
+              streamRef.current.removeTrack(t);
+              t.stop();
+            }
+            streamRef.current.addTrack(newTrack);
+          }
+          newTrack.enabled = !muted;
+          setAudioTrack(newTrack);
+          log("switched mic to", newTrack.label || deviceId);
+        } catch (e) {
+          log("switch mic failed:", e.message || e);
+        }
+      }, [active, muted]);
+
+      return html`
+        <div class="app">
+          <h1>Local Stream</h1>
+          <${ConfigCard}
+            mics=${mics}
+            engine=${engine} setEngine=${setEngine}
+            micId=${micId} setMicId=${setMicId}
+            registry=${registry}
+            avatarId=${avatarId} setAvatarId=${setAvatarId}
+            backgroundId=${backgroundId} setBackgroundId=${pickBackground}
+            openaiKey=${openaiKey} setOpenaiKey=${setOpenaiKey}
+            openaiModel=${openaiModel} setOpenaiModel=${setOpenaiModel}
+            openaiVoice=${openaiVoice} setOpenaiVoice=${setOpenaiVoice}
+            openaiPrompt=${openaiPrompt} setOpenaiPrompt=${setOpenaiPrompt}
+            cartesiaKey=${cartesiaKey} setCartesiaKey=${setCartesiaKey}
+            cartesiaAgentId=${cartesiaAgentId} setCartesiaAgentId=${setCartesiaAgentId}
+            error=${startError}
+            disabled=${active} onStart=${start}
+          />
+          <${LogPanel} />
+        </div>
+        <${SessionModal}
+          open=${open} status=${status}
+          mics=${mics} micId=${micId} onChangeMic=${switchMic}
+          onClose=${stop}
+          videoRef=${videoRef} audioRef=${audioRef}
+          audioTrack=${audioTrack}
+          muted=${muted} onToggleMute=${toggleMute}
+        />
+      `;
+    }
+
+    render(h(App, null), document.getElementById("root"));
+  </script>
+</body>
+</html>
